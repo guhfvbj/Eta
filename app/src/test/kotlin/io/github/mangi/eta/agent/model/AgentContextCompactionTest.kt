@@ -1,6 +1,6 @@
 package io.github.mangi.eta.agent.model
 
-import io.github.mangi.eta.agent.mcp.McpDeferredGroup
+import io.github.mangi.eta.agent.openviking.OpenVikingContextProjection
 import io.github.mangi.eta.agent.runtime.AgentEvent
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.runtime.AgentTokenUsage
@@ -25,7 +25,7 @@ class AgentContextCompactionTest {
             }
             val compactor = AgentContextCompactor(config, provider { _, _ -> response("已读文件和确认结论") }, AgentRunController(),
                 historyToolAvailable = historyAvailable, resolveSummaryModel = { null })
-            val result = if (fallback) compactor.fallbackCompact(messages, 0, emptySet()) else compactor.compact(messages, 0, emptySet())
+            val result = if (fallback) compactor.fallbackCompact(messages, 0) else compactor.compact(messages, 0)
             val archive = result.getJSONObject(0).getString("content")
             assertEquals(historyAvailable, archive.contains(AgentConversationToolCatalog.READ_HISTORY))
             if (!historyAvailable) assertTrue(archive.contains("避免从头重读"))
@@ -33,19 +33,17 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun automaticScreenContentIsNotCopiedIntoCompactionInput() {
+    fun compactionRetainsScreenContentInTheLatestUserMessage() {
         val messages = jsonHistory()
         val user = AgentConversationCodec.userTextMessage("保留最新问题")
         AssistantScreenContextProjection.attach(user, "PRIVATE_AUTOMATIC_SCREEN_CONTENT")
         messages.put(user)
         val compacted = AgentContextCompactor(config, provider { request, _ ->
-            assertFalse(request.messages.toString().contains("PRIVATE_AUTOMATIC_SCREEN_CONTENT"))
+            assertTrue(request.messages.toString().contains("PRIVATE_AUTOMATIC_SCREEN_CONTENT"))
             response("已完成此前的任务。")
-        }, AgentRunController()).compact(messages, 1, emptySet())
-        assertFalse(AgentConversationCodec.encodeTranscriptForStorage(
-            AgentConversationCodec.transcript(compacted, 1),
-        ).contains("PRIVATE_AUTOMATIC_SCREEN_CONTENT"))
-        assertTrue(AssistantScreenContextProjection.project(compacted).toString().contains("PRIVATE_AUTOMATIC_SCREEN_CONTENT"))
+        }, AgentRunController()).compact(messages, 1)
+        val durable = AgentConversationCodec.transcript(compacted, 1).last()
+        assertEquals(user.toString(), AgentConversationCodec.toJsonObject(durable).toString())
     }
 
     private val config = AgentModelClient.ModelConfig(
@@ -145,7 +143,7 @@ class AgentContextCompactionTest {
         val before = original.toString()
         val session = AgentContextSession(config, original, 1, "operation", provider { _, _ ->
             response("半截摘要", "length")
-        }, AgentRunController(), { emptySet() }, {}, { fail("不应提交快照") })
+        }, AgentRunController(), {}, { fail("不应提交快照") })
         assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }
         assertEquals(before, original.toString())
         assertNull(session.snapshot())
@@ -160,7 +158,7 @@ class AgentContextCompactionTest {
             val session = AgentContextSession(config, original, 1, "operation", provider { _, _ ->
                 if (cancel) controller.cancel()
                 response("有界摘要")
-            }, controller, { emptySet() }, {}, { throw IllegalStateException("fixture storage failure") })
+            }, controller, {}, { throw IllegalStateException("fixture storage failure") })
             assertThrows(Exception::class.java) { session.compact(force = true) }
             assertEquals(before, original.toString())
             assertNull(session.snapshot())
@@ -168,9 +166,11 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun summaryInputRedactsSensitiveToolsAndOpaqueReasoningAndImages() {
+    fun isolatedSummaryIncludesToolDataAndDescribesImagesWithoutEmbeddingThem() {
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", "规则"))
-        messages.put(AgentConversationCodec.userTextMessage("旧任务"))
+        messages.put(AgentConversationCodec.userMessage("旧任务", listOf(
+            AgentModelClient.ModelImage("data:image/png;base64,DURABLE_IMAGE", "image/png", 10),
+        )))
         val assistant = JSONObject().put("role", "assistant").put("content", "读取结果")
             .put("reasoning_content", "PRIVATE_THINKING")
             .put("tool_calls", JSONArray().put(JSONObject().put("id", "sensitive").put("type", "function")
@@ -185,11 +185,14 @@ class AgentContextCompactionTest {
         messages.put(pending)
         val compacted = AgentContextCompactor(config, provider { request, _ ->
             val text = request.messages.toString()
-            listOf("SECRET_ARGUMENT", "SECRET_RESULT", "PRIVATE_THINKING", "OPAQUE_SECRET", "PRIVATE_IMAGE").forEach {
-                assertFalse("摘要包含敏感数据 $it", text.contains(it))
+            listOf("SECRET_ARGUMENT", "SECRET_RESULT", "[图片观察已省略]").forEach {
+                assertTrue(text.contains(it))
             }
-            response("已读取过信息，原始敏感结果未保留。")
-        }, AgentRunController()).compact(messages, 1, setOf("sensitive"))
+            listOf("PRIVATE_THINKING", "OPAQUE_SECRET", "PRIVATE_IMAGE", "DURABLE_IMAGE").forEach {
+                assertFalse(text.contains(it))
+            }
+            response("已读取过信息。")
+        }, AgentRunController()).compact(messages, 1)
         assertSame(pending, compacted.getJSONObject(compacted.length() - 1))
         assertFalse(compacted.toString().contains("OPAQUE_SECRET"))
     }
@@ -229,7 +232,7 @@ class AgentContextCompactionTest {
         val session = AgentContextSession(config, messages, 1, "operation", provider { _, _ ->
             fail("签名未用前不能改写历史")
             response("不应执行")
-        }, AgentRunController(), { emptySet() }, {}, { fail("不应提交快照") })
+        }, AgentRunController(), {}, { fail("不应提交快照") })
 
         val failure = assertThrows(AgentModelFailure::class.java) {
             session.compact(force = true)
@@ -244,6 +247,7 @@ class AgentContextCompactionTest {
         val messages = jsonHistory()
         messages.put(AgentConversationCodec.userTextMessage("已完成的工具任务"))
         val assistant = JSONObject().put("role", "assistant").put("content", "读取中")
+            .put("reasoning_content", "保留普通推理文本")
             .put("tool_calls", JSONArray().put(JSONObject().put("id", "toolu_old")
                 .put("type", "function").put("function", JSONObject().put("name", "device_info")
                     .put("arguments", "{}"))))
@@ -260,9 +264,10 @@ class AgentContextCompactionTest {
 
         val compacted = AgentContextCompactor(config, provider { _, _ ->
             response("此前任务已完成。")
-        }, AgentRunController()).compact(messages, 1, emptySet())
+        }, AgentRunController()).compact(messages, 1)
 
         assertFalse(compacted.toString().contains("STALE_SIGNATURE"))
+        assertTrue(compacted.toString().contains("保留普通推理文本"))
         assertTrue(compacted.toString().contains("新的问题"))
         assertTrue(compacted.toString().contains("toolu_old")) // retained closed exchange, without its stale signature
     }
@@ -326,7 +331,7 @@ class AgentContextCompactionTest {
             seen += historyText.substringAfter("待整理的历史：\n")
             assertTrue(historyText.substringBefore("待整理的历史：").contains("问题 6"))
             response("之前的工作已完成。")
-        }, AgentRunController()).compact(jsonHistory(), 1, emptySet())
+        }, AgentRunController()).compact(jsonHistory(), 1)
         assertEquals(1, requests)
         for (turn in 1..2) assertTrue(seen.any { it.contains("问题 $turn") })
         for (turn in 3..6) {
@@ -366,7 +371,7 @@ class AgentContextCompactionTest {
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", "rules"))
         source.forEach { messages.put(AgentConversationCodec.toJsonObject(it)) }
         val result = AgentContextCompactor(config, provider { _, _ -> response("older findings") }, AgentRunController())
-            .compact(messages, 1, emptySet())
+            .compact(messages, 1)
         val history = AgentConversationCodec.transcript(result, 1)
         val summary = history.first()
         assertTrue(summary.contextSummary)
@@ -388,7 +393,7 @@ class AgentContextCompactionTest {
         }
         for ((window, retainedTools) in listOf(300_000 to 7, 600_000 to 9)) {
             val result = AgentContextCompactor(config.copy(contextWindow = window), provider { _, _ -> response("已完整读取 File.kt，结论待验证。") },
-                AgentRunController()).compact(messages, 0, emptySet())
+                AgentRunController()).compact(messages, 0)
             val tail = AgentConversationCodec.transcript(result, 0).filter { it.role == "tool" }
             assertEquals(retainedTools, tail.size)
             assertTrue(tail.all { it.content == "x".repeat(50_000) })
@@ -407,7 +412,7 @@ class AgentContextCompactionTest {
         )
         val messages = JSONArray(source.map(AgentConversationCodec::toJsonObject))
         val result = AgentContextCompactor(config, provider { _, _ -> requests++; response("s".repeat(1_000)) }, AgentRunController())
-            .compact(messages, 0, emptySet())
+            .compact(messages, 0)
         // 前两个边界尾部本身已超目标，预检直接越过它们，仅请求可行边界。
         assertEquals(1, requests)
         val summary = AgentConversationCodec.fromJsonObject(result.getJSONObject(0))
@@ -418,14 +423,14 @@ class AgentContextCompactionTest {
 
         val single = JSONArray(source.takeLast(2).map(AgentConversationCodec::toJsonObject))
         val compacted = AgentContextCompactor(config, provider { _, _ -> response("bounded") }, AgentRunController())
-            .compact(single, 0, emptySet())
+            .compact(single, 0)
         assertFalse(compacted.getJSONObject(0).has("_eta_compacted_users"))
         assertEquals(1, compacted.getJSONObject(0).getInt("_eta_summary_through_user"))
         assertEquals("latest", compacted.getJSONObject(1).getString("content"))
     }
 
     @Test
-    fun retainedTailDropsOpaqueProviderStateReasoningAndSensitiveResults() {
+    fun retainedTailDropsOpaqueProviderStateAndKeepsToolExchange() {
         val messages = jsonHistory()
         val call = JSONObject().put("role", "assistant").put("content", "tail")
             .put("reasoning_content", "PRIVATE_REASONING")
@@ -439,15 +444,21 @@ class AgentContextCompactionTest {
         messages.put(JSONObject().put("role", "tool").put("tool_call_id", "tail-secret").put("content", "PRIVATE_RESULT"))
         messages.put(JSONObject().put("role", "assistant").put("content", "closed"))
         val result = AgentContextCompactor(config, provider { _, _ -> response("summary") }, AgentRunController())
-            .compact(messages, 1, setOf("tail-secret"))
-        assertTrue(result.toString().contains("tail-secret"))
-        assertFalse(result.toString().contains("PRIVATE_"))
+            .compact(messages, 1)
+        val retained = AgentConversationCodec.transcript(result, 1)
+        val assistant = retained.single { it.content == "tail" }
+        assertEquals("PRIVATE_REASONING", assistant.reasoningContent)
+        assertEquals("PRIVATE_ARGS", AgentModelClient.historyToolCalls(assistant).single().argumentsJson)
+        assertEquals("PRIVATE_RESULT", retained.single { it.toolCallId == "tail-secret" }.content)
+        for (opaque in listOf("PRIVATE_RESPONSES", "PRIVATE_ANTHROPIC", "PRIVATE_SIGNATURE", "PRIVATE_GEMINI")) {
+            assertFalse(result.toString().contains(opaque))
+        }
     }
 
     @Test
     fun summaryMcpMetadataComesOnlyFromCompactedPrefix() {
-        val groups = listOf(McpDeferredGroup("mcp:old", "old", setOf("mcp_old"), "Old"),
-            McpDeferredGroup("mcp:tail", "tail", setOf("mcp_tail"), "Tail"))
+        val groups = listOf(AgentToolGroup("mcp:old", "old", setOf("mcp_old"), label = "Old"),
+            AgentToolGroup("mcp:tail", "tail", setOf("mcp_tail"), label = "Tail"))
         val source = (1..5).flatMap { turn -> listOf(
             AgentModelClient.ConversationMessage("user", "task $turn"),
             AgentModelClient.ConversationMessage("assistant", toolCallsJson = """[{"id":"call-$turn","function":{"name":"${if (turn == 1) "mcp_old" else "mcp_tail"}","arguments":"{}"}}]"""),
@@ -455,12 +466,50 @@ class AgentContextCompactionTest {
             AgentModelClient.ConversationMessage("assistant", "facts $turn ".repeat(3_000)),
         ) }
         val result = AgentContextCompactor(config, provider { _, _ -> response("older findings") }, AgentRunController(),
-            dynamicMcpGroupsProvider = { groups }).compact(JSONArray(source.map(AgentConversationCodec::toJsonObject)), 0, emptySet())
+            dynamicToolGroups = groups).compact(JSONArray(source.map(AgentConversationCodec::toJsonObject)), 0)
         val history = AgentConversationCodec.transcript(result, 0)
-        assertEquals(setOf("mcp:old"), AgentMcpContext.openedGroupIds(history))
+        assertEquals(setOf("mcp:old"), AgentToolGroups.openedGroupsFromMarkers(history.filter { it.contextSummary }.map { it.content }))
         assertTrue("mcp_tail" in AgentModelClient.historyToolNames(history))
         assertEquals(1, history.first().compactedUserTurns)
         assertEquals(1, history.first().summaryThroughUserTurn)
+    }
+
+    @Test
+    fun foldedDiscoveryResultsPreserveOpenedGroupsThroughCompaction() {
+        val messages = JSONArray().put(AgentConversationCodec.userTextMessage("discover tools"))
+        val docs = JSONArray().put(JSONObject().put("description", "tool details ".repeat(800)))
+        val groupResult = JSONObject().put("ok", true).put("group", "calendar").put("tool_docs", docs)
+        val searchResult = JSONObject().put("ok", true).put("tool_docs", docs).put("matches",
+            JSONArray("""[{"group":"web"},{"group":"mcp:fixture"},{"group":"web"},{"group":" "},{"group":1}]"""))
+        listOf(AgentToolGroupCatalog.USE_GROUP to groupResult, AgentToolSearchCatalog.SEARCH to searchResult)
+            .forEach { (name, result) ->
+                val call = AgentModelClient.ToolCall(name, name, "{}")
+                messages.put(AgentConversationCodec.assistantHistoryMessage(JSONObject().put("content", ""), listOf(call)))
+                    .put(AgentConversationCodec.toolResultMessage(call, AgentModelClient.ToolResult(result.toString())))
+            }
+        repeat(8) { messages.put(JSONObject().put("role", "assistant").put("content", "x".repeat(4_000))) }
+        messages.put(AgentConversationCodec.userTextMessage("continue"))
+
+        assertEquals(2, AgentToolOutputFolder.fold(messages, 0, contextWindow = 64_000).changedMessages)
+        val foldedGroup = JSONObject(messages.getJSONObject(2).getString("content"))
+        val foldedSearch = JSONObject(messages.getJSONObject(4).getString("content"))
+        assertEquals("calendar", foldedGroup.getString("group"))
+        assertEquals("""["web","mcp:fixture"]""", foldedSearch.getJSONArray("groups").toString())
+        for (result in listOf(foldedGroup, foldedSearch)) {
+            assertTrue(result.getBoolean("older_tool_output_folded"))
+            assertTrue(result.getString("preview").contains("可再次调用 tools_use_group"))
+        }
+
+        val groups = setOf("calendar", "web", "mcp:fixture")
+        val history = AgentConversationCodec.transcript(messages, 0)
+        assertEquals(groups, AgentToolGroups.openedGroupsFromHistory(history, emptyList()))
+        val compacted = AgentContextCompactor(config, provider { _, _ -> response("Discovered tool groups.") },
+            AgentRunController(), resolveSummaryModel = { null }).compact(messages, 0)
+        val compactedHistory = AgentConversationCodec.transcript(compacted, 0)
+        val summary = compactedHistory.single { it.contextSummary }
+        assertEquals(groups, AgentToolGroups.openedGroupsFromMarkers(listOf(summary.content)))
+        assertTrue(compactedHistory.none { it.role == "tool" })
+        assertEquals(groups, AgentToolGroups.openedGroupsFromHistory(compactedHistory, emptyList()))
     }
 
     @Test
@@ -474,7 +523,7 @@ class AgentContextCompactionTest {
         val summarizer = AgentContextSummarizer(config, provider { request, _ ->
             val instructions = request.messages.getJSONObject(0).getString("content")
             listOf("方法签名", "已验证的调用关系", "已确认事实 / 尚未验证假设 / 已排除方案",
-                "本段历史中已完整读过的文件及其结论", "用户硬约束与禁止项的原文要点", "敏感工具").forEach {
+                "本段历史中已完整读过的文件及其结论", "用户硬约束与禁止项的原文要点").forEach {
                 assertTrue(instructions.contains(it))
             }
             val text = request.messages.getJSONObject(1).getString("content")
@@ -555,12 +604,14 @@ class AgentContextCompactionTest {
             AgentModelClient.ConversationMessage("tool", "PRIVATE_RESULT", toolCallId = "secret"),
         ))
         assertTrue(fallback.contains("goal"))
-        assertFalse(fallback.contains("PRIVATE_"))
+        assertFalse(fallback.contains("PRIVATE_REASONING"))
+        assertTrue(fallback.contains("PRIVATE_ARGS"))
+        assertTrue(fallback.contains("PRIVATE_RESULT"))
         assertTrue(fallback.length <= 24_000)
         val original = jsonHistory()
         val before = original.toString()
         val result = AgentContextCompactor(config, provider { _, _ -> error("fallback must not call the model") }, AgentRunController())
-            .fallbackCompact(original, 1, emptySet())
+            .fallbackCompact(original, 1)
         assertTrue(result.toString().length < before.length)
         assertEquals(before, original.toString())
     }
@@ -589,7 +640,7 @@ class AgentContextCompactionTest {
         }
         var previous = original
         repeat(2) {
-            val result = compactor.compact(previous, 0, emptySet())
+            val result = compactor.compact(previous, 0)
             assertTrue(result.toString().length <= previous.toString().length * 0.85)
             val oldTools = (0 until previous.length()).count { previous.getJSONObject(it).optString("role") == "tool" }
             val newTools = (0 until result.length()).count { result.getJSONObject(it).optString("role") == "tool" }
@@ -622,12 +673,12 @@ class AgentContextCompactionTest {
         var requests = 0
         val noProgressProvider = provider { _, _ -> requests++; response("旧".repeat(899)) }
         assertEquals("CONTEXT_NO_REDUCTION", assertThrows(AgentModelFailure::class.java) {
-            AgentContextCompactor(config, noProgressProvider, AgentRunController()).compact(messages, 0, emptySet())
+            AgentContextCompactor(config, noProgressProvider, AgentRunController()).compact(messages, 0)
         }.code)
         // 摘要模型预算需容纳 899 字；用正常窗口生成，再以真实 usage 触发自动压缩。
         val automatic = AgentContextSession(config, messages, 0, "cooldown", noProgressProvider,
-            AgentRunController(), { emptySet() }, {}, {})
-        automatic.observeInputTokens(110_000)
+            AgentRunController(), {}, {})
+        automatic.observeInputTokens(116_000)
         automatic.compact()
         val saved = AgentContextSnapshot.decode(automatic.snapshot()!!.encode())!!
         assertTrue(saved.tokenBaseline!!.compactionNoProgressCount > 0)
@@ -636,14 +687,14 @@ class AgentContextCompactionTest {
         val calls = requests
         automatic.compact()
         val restored = AgentContextSession(config, JSONArray(messages.toString()), 0, "restored", noProgressProvider,
-            AgentRunController(), { emptySet() }, {}, {}, initialTokenBaseline = saved.tokenBaseline)
+            AgentRunController(), {}, {}, initialTokenBaseline = saved.tokenBaseline)
         restored.compact()
         assertEquals(calls, requests)
         // 强制操作绕过退避，纯摘要历史则在发请求前就判定不可压缩。
         assertEquals("CONTEXT_NO_REDUCTION", assertThrows(AgentModelFailure::class.java) { restored.compact(force = true) }.code)
         assertEquals("CONTEXT_NOT_COMPACTABLE", assertThrows(AgentModelFailure::class.java) {
             AgentContextCompactor(config, noProgressProvider, AgentRunController())
-                .compact(JSONArray().put(messages.getJSONObject(0)), 0, emptySet())
+                .compact(JSONArray().put(messages.getJSONObject(0)), 0)
         }.code)
     }
 
@@ -670,7 +721,7 @@ class AgentContextCompactionTest {
                 custom to customProvider
             })
         assertEquals(0, resolutions)
-        compactor.compact(jsonHistory(), 1, emptySet())
+        compactor.compact(jsonHistory(), 1)
         assertEquals(1, resolutions) // 滚动摘要只解析一次。
     }
 
@@ -681,7 +732,7 @@ class AgentContextCompactionTest {
             .put(JSONObject().put("role", "assistant").put("content", "x".repeat(12_000)))
         var calls = 0
         val session = AgentContextSession(config.copy(contextWindow = 1_000), messages, 1, "test",
-            provider { _, _ -> calls++; response("完成检查。") }, AgentRunController(), { emptySet() }, {}, {})
+            provider { _, _ -> calls++; response("完成检查。") }, AgentRunController(), {}, {})
         session.observeInputTokens(1_000)
         session.compact()
         val saved = session.snapshot()!!
@@ -704,14 +755,14 @@ class AgentContextCompactionTest {
                     response("保留事实。")
                 }, AgentRunController(), resolveSummaryModel = {
                     if (throws) error("deleted provider") else null
-                }).compact(jsonHistory(), 1, emptySet())
+                }).compact(jsonHistory(), 1)
                 assertTrue(requests > 0)
             }
         }
     }
 
     @Test
-    fun compactionReusesMainPrefixToolsAndSessionIdWithoutLeakingObservationsOrScreenContext() {
+    fun compactionReusesMainPrefixToolsAndSessionIdWithoutIncludingPendingToolImages() {
         val history = (1..4).flatMap { turn ->
             listOf(
                 AgentModelClient.ConversationMessage("user", "历史任务 $turn"),
@@ -743,7 +794,7 @@ class AgentContextCompactionTest {
                 )
                 response("已归档此前历史与工具结果。\n关键实体与线索：get_current_context")
             } else if (round++ == 0) {
-                emit(ProviderEvent.Usage(AgentTokenUsage(inputTokens = 110_000, cachedTokens = 90_000)))
+                emit(ProviderEvent.Usage(AgentTokenUsage(inputTokens = 116_000, cachedTokens = 90_000)))
                 ProviderResponse(
                     JSONObject()
                         .put("role", "assistant")
@@ -795,9 +846,11 @@ class AgentContextCompactionTest {
         val compactionReq = capturedRequests.first { it.purpose == ProviderRequestPurpose.COMPACTION }
         assertEquals("stable-conv-session", compactionReq.sessionId)
         assertEquals(mainRound1.effectiveTools.toString(), compactionReq.effectiveTools.toString())
-        assertEquals(mainRound1.messages.getJSONObject(0).toString(), compactionReq.messages.getJSONObject(0).toString())
+        for (index in 0 until compactionReq.messages.length() - 1) {
+            assertEquals(mainRound1.messages.getJSONObject(index).toString(), compactionReq.messages.getJSONObject(index).toString())
+        }
         assertFalse(compactionReq.messages.toString().contains("PRIVATE_OBS_IMAGE"))
-        assertFalse(compactionReq.messages.toString().contains("PRIVATE_AUTOMATIC_SCREEN_CONTENT"))
+        assertTrue(compactionReq.messages.toString().contains("PRIVATE_AUTOMATIC_SCREEN_CONTENT"))
         assertTrue(compactionReq.messages.toString().contains("历史任务 1"))
         assertTrue(compactionReq.messages.toString().contains("当前问题"))
         assertEquals(
@@ -829,7 +882,7 @@ class AgentContextCompactionTest {
             mainTools = AgentToolCatalog.build(terminalTools = false, browserTools = false),
             mainSessionId = "s1",
             enableCacheReuse = true,
-        ).compactWithOutcome(firstMessages, 1, emptySet())
+        ).compactWithOutcome(firstMessages, 1)
         assertEquals("fold-1", firstCompacted.archiveId)
 
         val secondMessages = JSONArray(firstCompacted.messages.toString()).apply {
@@ -854,7 +907,7 @@ class AgentContextCompactionTest {
             mainTools = AgentToolCatalog.build(terminalTools = false, browserTools = false),
             mainSessionId = "s1",
             enableCacheReuse = true,
-        ).compactWithOutcome(secondMessages, 1, emptySet())
+        ).compactWithOutcome(secondMessages, 1)
         assertEquals(2, attempts)
         assertEquals("fold-2", secondCompacted.archiveId)
         assertTrue(secondCompacted.messages.toString().contains("fold-2"))
@@ -888,7 +941,7 @@ class AgentContextCompactionTest {
                 }
             },
         ).compactWithOutcome(jsonHistory().put(0,
-            JSONObject().put("role", "system").put("content", "PRIVATE_MAIN_PREFIX")), 1, emptySet())
+            JSONObject().put("role", "system").put("content", "PRIVATE_MAIN_PREFIX")), 1)
         assertEquals(1, resolutions)
         assertTrue(requests > 1)
         assertEquals(100 * requests, outcome.usage?.inputTokens)
@@ -899,29 +952,43 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun cacheReuseRedactsSensitivePrefixAndKeepsTheSelectedMainRequestConfiguration() {
+    fun cacheReuseCopiesTheProjectedMainPrefixByteForByte() {
         val messages = jsonHistory()
+        val firstUser = AgentConversationCodec.userMessage("first question", listOf(
+            AgentModelClient.ModelImage("data:image/png;base64,REPLAY_IMAGE", "image/png", 10),
+        ))
+        AssistantScreenContextProjection.attach(firstUser, "REPLAY_SCREEN")
+        OpenVikingContextProjection.attach(firstUser, "REPLAY_REMOTE_CONTEXT")
+        messages.put(1, firstUser)
         val firstAssistant = messages.getJSONObject(2)
-        firstAssistant.put("reasoning_content", "PRIVATE_REASONING")
-        firstAssistant.put("tool_calls", JSONArray("""[{"id":"secret","function":{"name":"fixture","arguments":"PRIVATE_ARGS"}}]"""))
+        firstAssistant.put("reasoning_content", "REPLAY_REASONING")
+        firstAssistant.put("tool_calls", JSONArray("""[{"id":"call","type":"function","function":{"name":"fixture","arguments":"{ }"}}]"""))
         val withResult = JSONArray()
         for (index in 0 until messages.length()) {
             withResult.put(messages.getJSONObject(index))
             if (index == 2) withResult.put(JSONObject().put("role", "tool")
-                .put("tool_call_id", "secret").put("content", "PRIVATE_RESULT"))
+                .put("tool_call_id", "call").put("content", "REPLAY_RESULT"))
         }
+        val main = AssistantScreenContextProjection.project(withResult)
+        val tools = AgentToolCatalog.build(terminalTools = false, browserTools = false)
         var requests = 0
         AgentContextCompactor(config, provider { request, _ ->
             requests++
             assertSame(config, request.config)
             assertEquals("stable-main-session", request.sessionId)
-            assertTrue(request.tools.length() > 0)
-            assertNull(request.outputLimit) // Main-model thinking/output settings remain cache-compatible.
-            assertFalse(request.messages.toString().contains("PRIVATE_"))
-            response("已读取敏感工具，只保留动作概要。")
-        }, AgentRunController(), mainTools = AgentToolCatalog.build(terminalTools = false, browserTools = false),
+            assertEquals(tools.toString(), request.tools.toString())
+            assertNull(request.outputLimit)
+            for (index in 0 until request.messages.length() - 1) {
+                assertEquals(main.getJSONObject(index).toString(), request.messages.getJSONObject(index).toString())
+            }
+            val prefix = request.messages.toString()
+            listOf("REPLAY_IMAGE", "REPLAY_SCREEN", "REPLAY_REMOTE_CONTEXT", "REPLAY_REASONING", "REPLAY_RESULT").forEach {
+                assertTrue(prefix.contains(it))
+            }
+            response("已保留工具结果。")
+        }, AgentRunController(), mainTools = tools,
             mainSessionId = "stable-main-session", enableCacheReuse = true,
-        ).compactWithOutcome(withResult, 1, setOf("secret"))
+        ).compactWithOutcome(withResult, 1)
         assertEquals(1, requests)
     }
 
@@ -938,7 +1005,7 @@ class AgentContextCompactionTest {
             response("已完成此前任务。")
         }, AgentRunController(), mainTools = AgentToolCatalog.build(terminalTools = false, browserTools = false),
             enableCacheReuse = true,
-        ).compactWithOutcome(jsonHistory(), 1, emptySet())
+        ).compactWithOutcome(jsonHistory(), 1)
         assertEquals(2, requests)
     }
 
@@ -959,7 +1026,7 @@ class AgentContextCompactionTest {
                 }
             }, AgentRunController(), mainTools = AgentToolCatalog.build(terminalTools = false, browserTools = false),
                 enableCacheReuse = true,
-            ).compactWithOutcome(jsonHistory(), 1, emptySet())
+            ).compactWithOutcome(jsonHistory(), 1)
             assertEquals(2, requests)
         }
     }

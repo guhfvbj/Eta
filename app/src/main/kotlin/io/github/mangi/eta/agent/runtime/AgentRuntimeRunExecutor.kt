@@ -19,7 +19,6 @@ import io.github.mangi.eta.agent.roleplay.RoleplayRunContext
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentExecutor
 import io.github.mangi.eta.agent.subagent.SubagentSessionStore
-import io.github.mangi.eta.agent.mcp.McpProgressiveLoader
 import io.github.mangi.eta.agent.mcp.McpRunSnapshot
 import io.github.mangi.eta.agent.mcp.McpToolExecutor
 import io.github.mangi.eta.agent.mcp.RoutingToolExecutor
@@ -41,7 +40,6 @@ import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import kotlinx.coroutines.runBlocking
-import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -123,6 +121,9 @@ internal class AgentRuntimeRunExecutor(
             val roleplayContext = conversationId?.let { id ->
                 runBlocking { RoleplayRunContext.resolve(appContext, id, contextWindow, memoryEnabled) }
             }
+            val openVikingActive = roleplayContext == null && runBlocking {
+                io.github.mangi.eta.data.repository.OpenVikingSettingsRepository.isActive(appContext)
+            }
             if (request.operation == AgentRuntimeWire.OP_REWRITE_REPLY) {
                 require(roleplayContext != null) { "只有角色会话可以改写角色回复" }
                 val target = request.rewriteTargetMessageId?.takeIf { it.isNotBlank() && it.length <= 256 }
@@ -136,7 +137,9 @@ internal class AgentRuntimeRunExecutor(
                     runBlocking { AgentMemoryRepository.isEnabled() }
                 }
             }
-            val memoryContext = if (memoryEnabled) {
+            val memoryContext = if (openVikingActive) {
+                AgentMemoryContext.DISABLED
+            } else if (memoryEnabled) {
                 runCatching {
                     ConversationMemoryPins.contextFor(
                         conversationId = conversationId,
@@ -166,11 +169,10 @@ internal class AgentRuntimeRunExecutor(
                     McpRunSnapshot.EMPTY
                 }
             }
-            val mcpLoadingMode = Prefs.mcpLoadingMode()
-            val progressiveMcp = mcpLoadingMode != Prefs.Keys.MCP_LOADING_MODE_OFF
-            val mcpSearchEnabled = mcpLoadingMode == Prefs.Keys.MCP_LOADING_MODE_SEARCH
-            val openedMcpGroups = ConcurrentHashMap.newKeySet<String>()
-            val mcpLoader = McpProgressiveLoader(mcpSnapshot, openedMcpGroups, mcpSearchEnabled)
+            val toolLoadingConversationId = conversationId.takeUnless {
+                request.operation == AgentRuntimeWire.OP_REWRITE_REPLY
+            }
+            val toolLoadingMode = toolLoadingConversationId?.let(Prefs::resolveToolLoadingMode) ?: Prefs.toolLoadingMode()
             val browserKey = AgentConversationIdentity.fromHandoff(request.handoff, request.runId)
             openViking = io.github.mangi.eta.agent.openviking.OpenVikingRuntimeContext.create(
                 appContext, conversationId ?: browserKey, runController, roleplayContext != null, memoryEnabled,
@@ -181,7 +183,7 @@ internal class AgentRuntimeRunExecutor(
             val remoteContext = openViking
             val storeProvenance = io.github.mangi.eta.agent.openviking.OpenVikingCaptureProvenance().apply {
                 if (request.assistantScreenContext.isNotBlank() || request.images.isNotEmpty() || request.history.any {
-                    it.role == "tool" || it.contextSummary || it.toolCallsJson.isNotBlank() || it.contentJson.contains("image")
+                    it.role == "tool" || it.contextSummary || it.toolCallsJson.isNotBlank() || (it.role == "user" && it.contentJson.isNotBlank())
                 }) taint()
             }
             val realUserOrigin = request.operation == AgentRuntimeWire.OP_CHAT && request.handoff?.source != "automation" &&
@@ -237,6 +239,7 @@ internal class AgentRuntimeRunExecutor(
                 },
                 memoryWritable = roleplayContext == null,
                 openVikingAllowed = roleplayContext == null,
+                recipesViaCall = toolLoadingMode != Prefs.Keys.TOOL_LOADING_MODE_OFF,
                 screenshotExcludedPackages = {
                     entrySurfaceGuard?.consumeScreenshotExcludedPackages().orEmpty()
                 },
@@ -336,7 +339,6 @@ internal class AgentRuntimeRunExecutor(
                 skillContext = skillContext,
                 memoryContext = memoryContext,
                 mcpSnapshot = mcpSnapshot,
-                mcpLoadingMode = mcpLoadingMode,
                 executionContext = executor.terminalExecutionContext,
                 onProgress = { progressEvent ->
                     acceptEvent(
@@ -355,7 +357,6 @@ internal class AgentRuntimeRunExecutor(
                 openVikingToolNames = remoteToolNames,
             )
             val runTools = JSONArray().also { tools ->
-                if (!progressiveMcp) mcpSnapshot.appendModelTools(tools)
                 if (subagentAllowed()) AgentSubagentToolCatalog.appendSchemas(tools)
                 if (historyTool != null) tools.put(AgentConversationToolCatalog.schema())
                 if (characterMemoryTools != null && memoryEnabled) {
@@ -370,12 +371,19 @@ internal class AgentRuntimeRunExecutor(
                 }
             }
             val runToolExecutor = AgentModelClient.ToolExecutor { call ->
-                if (call.name == "ov_memory_store" && !storeProvenance.allowsExplicitStore(
-                        runCatching { JSONObject(call.argumentsJson).optString("content") }.getOrDefault(""))) {
-                    AgentModelClient.ToolResult(JSONObject().put("ok", false).put("code", "OPENVIKING_TAINTED_STORE_BLOCKED")
-                        .put("message", "This run has seen untrusted memory, screen, or tool data; content must be a verbatim span of the current user's original input.").toString(), sensitive = true)
-                } else if (progressiveMcp && call.name in McpProgressiveLoader.names) {
-                    mcpLoader.execute(call)
+                if (call.name == "ov_memory_store") {
+                    val args = runCatching { JSONObject(call.argumentsJson) }.getOrNull()
+                    val requested = args?.opt("content") as? String
+                    val content = requested?.let(storeProvenance::explicitStoreSource)
+                    if (args == null || requested == null) {
+                        routingExecutor.execute(call)
+                    } else if (content == null) {
+                        AgentModelClient.ToolResult(JSONObject().put("ok", false).put("code", "OPENVIKING_TAINTED_STORE_BLOCKED")
+                            .put("message", "Use a verbatim span of the current user's input when source provenance cannot be verified.").toString())
+                    } else {
+                        if (requested != content) args.put("content", content)
+                        routingExecutor.execute(call.copy(argumentsJson = args.toString()))
+                    }
                 } else if (call.name in AgentSubagentToolCatalog.names) {
                     if (!subagentAllowed()) {
                         AgentModelClient.ToolResult(
@@ -422,6 +430,12 @@ internal class AgentRuntimeRunExecutor(
                 rewriteReply = request.operation == AgentRuntimeWire.OP_REWRITE_REPLY,
                 compactOnly = request.operation == AgentRuntimeWire.OP_COMPACT,
                 initialTokenBaseline = runtimeState?.tokenBaseline,
+                frozenPrefix = runtimeState?.frozenPrefix,
+                onFrozenPrefix = { prefix ->
+                    if (conversationId != null) AgentConversationRuntimeStore.update(appContext, conversationId) {
+                        it.copy(frozenPrefix = prefix)
+                    }
+                },
                 onContextSnapshot = { snapshot ->
                     // Ordinary checkpoints preserve the pinned system prefix and remote epoch.
                     val committed = snapshot.copy(operationId = request.runId)
@@ -447,7 +461,7 @@ internal class AgentRuntimeRunExecutor(
                 requestContext = object : io.github.mangi.eta.agent.model.AgentRequestContext {
                     override fun prepare(messages: JSONArray) {
                         remoteContext?.prepare(messages)
-                        if (remoteContext?.hasInjected == true) storeProvenance.taint()
+                        if (remoteContext?.hasInjected == true) storeProvenance.sawRemoteMemory()
                     }
                     override fun userInput(messageId: String, text: String, source: String) {
                         if (source == AgentRuntimeWire.SUPPLEMENT_SOURCE_USER) storeProvenance.userInput(text) else storeProvenance.taint()
@@ -455,10 +469,19 @@ internal class AgentRuntimeRunExecutor(
                     }
                 },
                 openVikingToolNames = remoteToolNames,
+                openVikingPrewarm = remoteContext?.let { remote ->
+                    { tools -> remote.startPrewarm(request.history,
+                        (uiPayload?.promptMessageId(request.runId) ?: "user-${request.runId}").takeIf { realUserOrigin },
+                        request.prompt, tools) }
+                },
+                openVikingPromptAfterCompaction = remoteContext?.let { it::systemPromptAfterCompaction },
+                openVikingEnabled = openVikingActive,
                 additionalTools = runTools,
-                mcpProjection = if (progressiveMcp) mcpSnapshot else null,
-                mcpSearchEnabled = mcpSearchEnabled,
-                openedMcpGroupsProvider = { openedMcpGroups.toSet() },
+                mcpProjection = mcpSnapshot,
+                mcpDeferred = Prefs.mcpToolExposureDeferred(),
+                toolLoadingMode = toolLoadingMode,
+                toolLoadingConversationId = toolLoadingConversationId,
+                recipeToolsProvider = { executor.recipeSchemas(it.rootAvailable) },
                 executionContext = executor.terminalExecutionContext,
             ) { event ->
                 storeProvenance.accept(event)

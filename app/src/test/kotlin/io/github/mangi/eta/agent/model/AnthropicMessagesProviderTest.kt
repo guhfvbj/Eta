@@ -1,6 +1,7 @@
 package io.github.mangi.eta.agent.model
 
 import com.sun.net.httpserver.HttpServer
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.data.model.CustomBody
 import io.github.mangi.eta.data.model.ProviderTypes
@@ -81,7 +82,7 @@ class AnthropicMessagesProviderTest {
         val calls = AgentConversationCodec.parseToolCalls(assistant)
         val assistantHistory = AgentConversationCodec.assistantHistoryMessage(assistant, calls)
         val durable = AgentConversationCodec.encodeTranscriptForStorage(
-            listOf(AgentConversationCodec.durableMessage(assistantHistory)),
+            listOf(AgentConversationCodec.fromJsonObject(assistantHistory)),
         )
         assertFalse(durable.contains("signature-one"))
         assertFalse(durable.contains("signature-two"))
@@ -202,6 +203,22 @@ class AnthropicMessagesProviderTest {
             assertEquals(50, last.usage.cacheWriteTokens)
             assertEquals(42, last.usage.outputTokens)
         }
+    }
+
+    @Test
+    fun sendsEditableSystemTextWithItsExactWhitespace() {
+        val first = "  Edited identity\n"
+        val last = "\tEdited terminal  "
+        val messages = JSONArray()
+            .put(EditableSystemMessage(SystemPromptSegment.BASE, true, first))
+            .put(EditableSystemMessage(SystemPromptSegment.TERMINAL, true, last))
+            .put(AgentConversationCodec.userTextMessage("问题"))
+        val requestBody = AtomicReference<String>()
+        withAnthropicServer(event("message_stop", JSONObject()), onRequest = requestBody::set) { baseUrl ->
+            AnthropicMessagesProvider.complete(providerRequest(baseUrl).copy(messages = messages), AgentRunController())
+        }
+        val system = JSONObject(requestBody.get()).getJSONArray("system").getJSONObject(0)
+        assertEquals("$first\n\n$last", system.getString("text"))
     }
 
     @Test

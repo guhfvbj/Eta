@@ -56,9 +56,6 @@ import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.components.coui.CouiConfirmDialog
 import io.github.mangi.eta.ui.components.coui.CouiInputDialog
 import io.github.mangi.eta.ui.components.coui.CouiNoticeDialog
-import io.github.mangi.eta.ui.markdown.MarkdownTone
-import io.github.mangi.eta.ui.markdown.rememberMarkdownStyle
-import io.github.mangi.eta.ui.markdown.staticMarkdownDocumentCache
 import io.github.mangi.eta.ui.model.AgentHomeAction
 import io.github.mangi.eta.ui.model.AgentMemoryAction
 import io.github.mangi.eta.ui.model.AgentSkillsAction
@@ -99,6 +96,8 @@ import io.github.mangi.eta.ui.screens.terminal.SharedFoldersScreen
 import io.github.mangi.eta.ui.screens.terminal.TerminalEntryScreen
 import io.github.mangi.eta.ui.screens.terminal.WorkspaceScreen
 import io.github.mangi.eta.ui.screens.tools.AgentToolsScreen
+import io.github.mangi.eta.ui.screens.tools.ToolRecipesScreen
+import io.github.mangi.eta.ui.screens.tools.ToolRecipeEditScreen
 import io.github.mangi.eta.ui.screens.tools.WebToolsSettingsScreen
 import io.github.mangi.eta.ui.voice.SpeechOssScreen
 import io.github.mangi.eta.ui.voice.SpeechRecognitionScreen
@@ -230,7 +229,7 @@ fun AgentAppRoot(
     val focusManager = LocalFocusManager.current
 
     LaunchedEffect(Unit) {
-        RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance)
+        withContext(Dispatchers.IO) { RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance) }
     }
 
     LaunchedEffect(requestedConversationId) {
@@ -707,20 +706,6 @@ fun AgentAppRoot(
                 WorkspaceScreen(onBack = ::popRoute)
             }
             entry<AppRoute.Settings>(swipeDismiss = swipeDismiss) {
-                val answerInlineStyle = rememberMarkdownStyle(MarkdownTone.Answer).inline
-                val savedMemoryContent = memory.memoryState.savedContent
-                LaunchedEffect(Unit) {
-                    memory.refreshMemory()
-                }
-                LaunchedEffect(savedMemoryContent, answerInlineStyle) {
-                    if (savedMemoryContent.isNotBlank() &&
-                        staticMarkdownDocumentCache.get(savedMemoryContent, answerInlineStyle) == null
-                    ) {
-                        withContext(Dispatchers.Default) {
-                            staticMarkdownDocumentCache.parse(savedMemoryContent, answerInlineStyle)
-                        }
-                    }
-                }
                 SettingsScreen(
                     context = context,
                     onNavigate = { route -> pushRoute(route) },
@@ -763,11 +748,9 @@ fun AgentAppRoot(
                 )
             }
 
-            entry<AppRoute.PromptEditor>(swipeDismiss = swipeDismiss) {
+            entry<AppRoute.PromptEditor> {
                 io.github.mangi.eta.ui.screens.prompts.PromptEditorScreen(
                     onBack = ::popRoute,
-                    onOpenNewPreset = { pushRoute(AppRoute.PromptPresetEditor(null)) },
-                    onManageGroups = { pushRoute(AppRoute.PromptToolGroups) },
                 )
             }
 
@@ -775,26 +758,19 @@ fun AgentAppRoot(
                 io.github.mangi.eta.ui.screens.prompts.PromptVersionsScreen(onBack = ::popRoute)
             }
 
-            entry<AppRoute.PromptTools>(swipeDismiss = swipeDismiss) {
-                io.github.mangi.eta.ui.screens.prompts.PromptToolsScreen(
-                    onBack = ::popRoute,
-                    onManageGroups = { pushRoute(AppRoute.PromptToolGroups) },
-                )
-            }
-
             entry<AppRoute.PromptPresets>(swipeDismiss = swipeDismiss) {
                 io.github.mangi.eta.ui.screens.prompts.PromptPresetsScreen(
                     onBack = ::popRoute,
-                    onEditPreset = { name -> pushRoute(AppRoute.PromptPresetEditor(name)) },
+                    onEditPreset = { name, builtin -> pushRoute(AppRoute.PromptPresetEditor(name, builtin)) },
                 )
             }
 
-            entry<AppRoute.PromptPresetEditor>(swipeDismiss = swipeDismiss) { route ->
+            entry<AppRoute.PromptPresetEditor> { route ->
                 io.github.mangi.eta.ui.screens.prompts.PromptEditorScreen(
                     onBack = ::popRoute,
                     presetMode = true,
                     presetName = route.name,
-                    onManageGroups = { pushRoute(AppRoute.PromptToolGroups) },
+                    builtinPreset = route.builtin,
                 )
             }
 
@@ -815,17 +791,15 @@ fun AgentAppRoot(
             entry<AppRoute.PromptEffective>(swipeDismiss = swipeDismiss) {
                 io.github.mangi.eta.ui.screens.prompts.PromptEffectiveScreen(
                     onBack = ::popRoute,
-                    onOpenSegment = { index -> pushRoute(AppRoute.PromptEffectiveItem(index)) },
+                    onOpenSegment = { fileName, index -> pushRoute(AppRoute.PromptEffectiveItem(index, fileName)) },
                 )
             }
             entry<AppRoute.PromptEffectiveItem>(swipeDismiss = swipeDismiss) { route ->
                 io.github.mangi.eta.ui.screens.prompts.PromptEffectiveItemScreen(
                     segment = route.segment,
+                    fileName = route.fileName,
                     onBack = ::popRoute,
                 )
-            }
-            entry<AppRoute.PromptToolGroups>(swipeDismiss = swipeDismiss) {
-                io.github.mangi.eta.ui.screens.prompts.PromptToolGroupsScreen(onBack = ::popRoute)
             }
             entry<AppRoute.PromptIntegrity>(swipeDismiss = swipeDismiss) {
                 io.github.mangi.eta.ui.screens.prompts.PromptIntegrityScreen(onBack = ::popRoute)
@@ -844,6 +818,7 @@ fun AgentAppRoot(
             entry<AppRoute.Memory>(swipeDismiss = swipeDismiss) {
                 LaunchedEffect(Unit) {
                     memory.refreshMemory()
+                    memory.observeOpenViking()
                 }
                 AgentMemoryScreen(
                     state = memory.memoryState,
@@ -900,6 +875,15 @@ fun AgentAppRoot(
                     onImported = { providerId -> navigator.replace(AppRoute.ModelProviderDetail(providerId)) },
                     onBack = ::popRoute,
                 )
+            }
+            entry<AppRoute.ToolRecipes>(swipeDismiss = swipeDismiss) {
+                ToolRecipesScreen(
+                    onEdit = { pushRoute(AppRoute.ToolRecipeEdit(it)) },
+                    onBack = ::popRoute,
+                )
+            }
+            entry<AppRoute.ToolRecipeEdit>(swipeDismiss = swipeDismiss) { route ->
+                ToolRecipeEditScreen(name = route.name, onBack = ::popRoute)
             }
             entry<AppRoute.McpServers>(swipeDismiss = swipeDismiss) {
                 McpServersScreen(

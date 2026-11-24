@@ -20,6 +20,14 @@ internal object OpenVikingSettingsRepository {
     fun settingsFlow(): Flow<OpenVikingSettings> = SettingsDataStore.openVikingSettingsFlow()
     suspend fun settings(): OpenVikingSettings = SettingsDataStore.openVikingSettings()
 
+    suspend fun isActive(context: Context): Boolean = isActive(context, settings())
+
+    suspend fun isActive(context: Context, value: OpenVikingSettings): Boolean {
+        if (!AgentMemoryRepository.isEnabled() || !value.enabled) return false
+        return runCatching { value.validate(); value.connectionId() != null }.getOrDefault(false) &&
+            OpenVikingSecretStore(context).credential(value.secretRevision) is OpenVikingCredentialState.Available
+    }
+
     fun statusFlow(context: Context, connectionId: String?): Flow<OpenVikingLocalStatus> {
         if (connectionId == null) return flowOf(OpenVikingLocalStatus())
         val dao = EtaDatabase.get(context).openVikingDao()

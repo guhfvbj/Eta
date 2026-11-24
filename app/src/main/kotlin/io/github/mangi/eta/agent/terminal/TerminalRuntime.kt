@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.runtime.AgentExecutionService
+import io.github.mangi.eta.data.repository.LinuxEnvironmentSettingsRepository
 import java.io.File
 
 internal enum class LinuxExecutionBackend(val wireName: String) {
@@ -45,6 +46,19 @@ internal object TerminalRuntime {
     }
 
     val rootAvailable: Boolean get() = RootAccess.isGranted
+
+    fun executionContext(
+        context: Context,
+        sharedMounts: List<SharedFolderMount> = SharedFolderMounts.current(),
+    ): TerminalExecutionContext {
+        val distribution = LinuxEnvironmentSettingsRepository.current(context)
+        return TerminalExecutionContext(
+            linuxEnvironment = distribution.terminalEnvironment,
+            linuxRootfsPath = LinuxEnvironmentPaths.rootfsDir(context, distribution).absolutePath,
+            sharedMounts = sharedMounts,
+        )
+    }
+
     val publicStorageGranted: Boolean get() = appContext != null && android.os.Environment.isExternalStorageManager()
     val nativeLibraryDir: File? get() = appContext?.applicationInfo?.nativeLibraryDir?.let(::File)
     val userWorkspacePath: String get() = appContext?.let {

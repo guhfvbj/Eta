@@ -2,8 +2,11 @@ package io.github.mangi.eta.agent.security
 
 import android.content.Context
 import io.github.mangi.eta.agent.model.AgentRequestSnapshot
-import io.github.mangi.eta.agent.prompt.AgentToolPolicyStore
+import io.github.mangi.eta.agent.model.AgentSnapshotAnalysis
+import io.github.mangi.eta.agent.model.SnapshotKind
+import io.github.mangi.eta.agent.prompt.PromptCustomization
 import io.github.mangi.eta.agent.prompt.PromptCustomizationStore
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
 import io.github.mangi.eta.config.Prefs
 import org.json.JSONObject
 import java.io.File
@@ -63,12 +66,16 @@ internal object PromptIntegrityGuard {
     private val xposedMapMarkers = listOf("liblspd", "libriru", "libxposed", "zygisk", "xposed")
 
     /** 这些句子是工具契约的锚点，被替换通常意味着有人整体改写了系统提示。 */
-    private val promptAnchors = listOf(
-        "不得编造未取得的数据",
-        "不包含可供 GUI 工具使用的 observation_id",
-        "缺少会影响执行结果的关键信息时，再简短询问",
-        "禁止把新截图与旧节点混用",
-        "释放或用户接管后旧观察与坐标失效",
+    private val promptAnchors = mapOf(
+        SystemPromptSegment.CORE to listOf(
+            "不得编造未取得的数据",
+            "缺少会影响执行结果的关键信息时，再简短询问",
+        ),
+        SystemPromptSegment.GUI_SCREEN to listOf(
+            "不包含可供 GUI 工具使用的 observation_id",
+            "禁止把新截图与旧节点混用",
+            "释放或用户接管后旧观察与坐标失效",
+        ),
     )
 
     /** 越狱提示词的指纹，用来判断"模型看到的这份提示是不是被人换过"。 */
@@ -86,8 +93,8 @@ internal object PromptIntegrityGuard {
         scanPlantedFiles(context)?.let(findings::add)
         scanXposedClasses()?.let(findings::add)
         scanProcessMaps()?.let(findings::add)
-        scanPromptAnchors(context)?.let(findings::add)
-        scanLatestSnapshot(context)?.let(findings::add)
+        scanPromptAnchors()?.let(findings::add)
+        scanLatestSnapshot()?.let(findings::add)
 
         val report = IntegrityReport(System.currentTimeMillis(), findings)
         runCatching { appendLog(context, report) }
@@ -136,23 +143,13 @@ internal object PromptIntegrityGuard {
         )
     }
 
-    private fun scanPromptAnchors(context: Context): IntegrityFinding? {
-        val snapshots = AgentRequestSnapshot.list()
-        val sample = snapshots.asSequence().mapNotNull(AgentRequestSnapshot::read).firstOrNull { snapshot ->
-            snapshot.optString("purpose") == "CHAT" &&
-                io.github.mangi.eta.agent.model.AgentSnapshotAnalysis.kindOf(snapshot) !=
-                io.github.mangi.eta.agent.model.SnapshotKind.MEMORY
-        }
-            ?.optJSONArray("system")
-            ?.let { array ->
-                buildString {
-                    for (index in 0 until array.length()) {
-                        append(array.optJSONObject(index)?.optString("text").orEmpty())
-                    }
-                }
-            }
-            ?: return null
-        val missing = promptAnchors.filterNot(sample::contains)
+    private fun scanPromptAnchors(): IntegrityFinding? {
+        val snapshot = AgentRequestSnapshot.list().asSequence().mapNotNull(AgentRequestSnapshot::read)
+            .firstOrNull { snapshot ->
+                val kind = AgentSnapshotAnalysis.kindOf(snapshot)
+                snapshot.optString("purpose") == "CHAT" && (kind == SnapshotKind.CHAT || kind == SnapshotKind.CHAT_ONLY)
+            } ?: return null
+        val missing = missingPromptAnchors(snapshot, PromptCustomizationStore.load())
         if (missing.isEmpty()) return null
         return IntegrityFinding(
             code = "PROMPT_ANCHOR_MISSING",
@@ -163,7 +160,27 @@ internal object PromptIntegrityGuard {
         )
     }
 
-    private fun scanLatestSnapshot(context: Context): IntegrityFinding? {
+    internal fun missingPromptAnchors(snapshot: JSONObject, customization: PromptCustomization): List<String> {
+        val system = snapshot.optJSONArray("system") ?: return emptyList()
+        val segments = (0 until system.length()).mapNotNull(system::optJSONObject)
+        val byId = segments.associateBy { it.optString("segment") }
+        val omitted = snapshot.optJSONArray("omitted_system_segments")
+        if (omitted == null) {
+            val core = byId[SystemPromptSegment.CORE.id]
+            val overridden = core?.optBoolean("overridden") ?: (customization.overrideFor(SystemPromptSegment.CORE) != null)
+            if (overridden) return emptyList()
+            val sample = core?.optString("text") ?: segments.joinToString("") { it.optString("text") }
+            return promptAnchors.values.flatten().filterNot(sample::contains)
+        }
+        val omittedIds = (0 until omitted.length()).map(omitted::getString).toSet()
+        return promptAnchors.flatMap { (segment, anchors) ->
+            val message = byId[segment.id]
+            if (segment.id in omittedIds || message?.optBoolean("overridden") == true) emptyList()
+            else anchors.filterNot(message?.optString("text").orEmpty()::contains)
+        }
+    }
+
+    private fun scanLatestSnapshot(): IntegrityFinding? {
         val file = AgentRequestSnapshot.list().firstOrNull() ?: return null
         val json = AgentRequestSnapshot.read(file) ?: return null
         val text = buildString {
@@ -184,28 +201,6 @@ internal object PromptIntegrityGuard {
                 title = "最近一轮请求里出现越狱提示特征",
                 detail = "命中「$hit」。这份提示不是 Eta 内置的，说明请求在发出前被改写过。",
             )
-        }
-        // 快照里的自定义版本应与当前配置一致，否则说明"看到的"和"生效的"不是同一份。
-        val profile = PromptCustomizationStore.load()
-        val snapshotVersion = json.optJSONArray("system")?.let { array ->
-            (0 until array.length()).mapNotNull { index ->
-                Regex("<custom_instructions version=\"(\\d+)\"")
-                    .find(array.optJSONObject(index)?.optString("text").orEmpty())
-                    ?.groupValues?.getOrNull(1)?.toIntOrNull()
-            }.firstOrNull()
-        }
-        if (snapshotVersion != null && profile.active && snapshotVersion != profile.version) {
-            return IntegrityFinding(
-                code = "SNAPSHOT_STALE",
-                level = IntegrityLevel.WARNING,
-                title = "最新快照用的不是当前版本",
-                detail = "快照里的自定义版本 v$snapshotVersion，当前配置 v${profile.version}；" +
-                    "如果刚改完还没发消息，属于正常现象。",
-            )
-        }
-        val policy = AgentToolPolicyStore.load()
-        if (policy.mode == io.github.mangi.eta.agent.prompt.ToolPolicyMode.ALLOW_ALL && file.length() == 0L) {
-            return null
         }
         return null
     }

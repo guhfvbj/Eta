@@ -10,6 +10,14 @@ internal fun buildToolsState(context: Context): AgentToolsUiState =
     AgentToolsUiState(
         groups = listOf(
             ToolGroupUi(
+                id = "recipes",
+                title = context.getString(R.string.settings_tool_recipes),
+                tools = listOf(
+                    ToolItemUi("eta_author_tool", context.getString(R.string.recipe_author_tool), context.getString(R.string.recipe_author_tool_summary)),
+                    ToolItemUi("eta_list_recipes", context.getString(R.string.recipe_list_tool), context.getString(R.string.recipe_list_tool_summary)),
+                ),
+            ),
+            ToolGroupUi(
                 id = "screen",
                 title = context.getString(R.string.state_screens_and_controls_3f095b),
                 tools = listOf(
@@ -136,6 +144,8 @@ internal fun buildToolsState(context: Context): AgentToolsUiState =
                     ToolItemUi("ov_read", context.getString(R.string.tool_ov_read), context.getString(R.string.tool_ov_read_description)),
                     ToolItemUi("ov_list", context.getString(R.string.tool_ov_list), context.getString(R.string.tool_ov_list_description)),
                     ToolItemUi("ov_search", context.getString(R.string.tool_ov_search), context.getString(R.string.tool_ov_search_description)),
+                    ToolItemUi("ov_grep", context.getString(R.string.tool_ov_grep), context.getString(R.string.tool_ov_grep_description)),
+                    ToolItemUi("ov_glob", context.getString(R.string.tool_ov_glob), context.getString(R.string.tool_ov_glob_description)),
                     ToolItemUi("character_memory_get", "读取剧情记忆", "仅角色会话可用，读取当前角色的长期剧情和关系。"),
                     ToolItemUi("character_memory_write", "整理剧情记忆", "仅角色会话可用，更新当前角色的剧情记忆，不写入现实 MEMORY.md。"),
                 ),

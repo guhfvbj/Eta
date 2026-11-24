@@ -150,7 +150,7 @@ internal fun EtaSelectPreference(
         endActions = {
             if (selected) {
                 Text(
-                    text = stringResource(R.string.prompt_studio_mode_selected),
+                    text = stringResource(R.string.eta_row_selected),
                     style = MiuixTheme.textStyles.footnote2,
                     color = EtaPreferenceColors.Blue,
                 )

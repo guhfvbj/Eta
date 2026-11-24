@@ -96,19 +96,15 @@ internal fun AgentMemoryScreen(
     onAction: (AgentMemoryAction) -> Unit,
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
-    var mode by rememberSaveable {
-        mutableStateOf(
-            if (!state.isLoading && state.savedContent.isBlank()) MemoryViewMode.Edit else MemoryViewMode.Preview,
-        )
+    var mode by rememberSaveable { mutableStateOf<MemoryViewMode?>(null) }
+    val currentMode = mode ?: if (!state.isLoading && state.savedContent.isBlank()) {
+        MemoryViewMode.Edit
+    } else {
+        MemoryViewMode.Preview
     }
-    var initialModeResolved by rememberSaveable { mutableStateOf(!state.isLoading) }
     LaunchedEffect(state.isLoading) {
-        if (!state.isLoading && !initialModeResolved) {
-            initialModeResolved = true
-            mode = if (state.savedContent.isBlank()) MemoryViewMode.Edit else MemoryViewMode.Preview
-        }
+        if (!state.isLoading && mode == null) mode = currentMode
     }
-    val currentMode = mode
     val imeVisible = WindowInsets.isImeVisible
     val canClear = !state.isLoading && !state.isSaving && state.draft.isNotEmpty()
 
@@ -295,6 +291,14 @@ private fun MemorySettingsGroup(
     when (LocalUiStyle.current) {
         AppearanceUiStyle.COUI -> {
             Group {
+                if (state.openVikingActive) {
+                    CouiPreference(
+                        title = stringResource(R.string.openviking_settings_title),
+                        summary = stringResource(R.string.openviking_memory_replacement_notice),
+                        showChevron = false,
+                    )
+                    Divider()
+                }
                 CouiSwitchPreference(
                     title = stringResource(R.string.ui_enable_memory_4b69b7),
                     summary = stringResource(R.string.openviking_memory_master_summary),
@@ -311,7 +315,7 @@ private fun MemorySettingsGroup(
                 Divider()
                 CouiPreference(
                     title = stringResource(R.string.openviking_settings_title),
-                    summary = state.openVikingSummary.ifBlank { stringResource(R.string.openviking_status_disabled) },
+                    summary = state.openVikingSummary.ifBlank { null },
                     onClick = { onAction(AgentMemoryAction.OpenOpenVikingSettings) },
                 )
             }
@@ -329,13 +333,19 @@ private fun MemorySettingsGroup(
                     enabled = !state.isLoading,
                     onCheckedChange = { onAction(AgentMemoryAction.ToggleEnabled(it)) },
                 )
+                if (state.openVikingActive) {
+                    BasicComponent(
+                        title = stringResource(R.string.openviking_settings_title),
+                        summary = stringResource(R.string.openviking_memory_replacement_notice),
+                    )
+                }
                 BasicComponent(
                     title = stringResource(R.string.ui_core_memory_injection_budget_48b5d5),
                     summary = stringResource(R.string.memory_budget_summary, formatNumber(state.coreBudgetChars)),
                 )
                 BasicComponent(
                     title = stringResource(R.string.openviking_settings_title),
-                    summary = state.openVikingSummary.ifBlank { stringResource(R.string.openviking_status_disabled) },
+                    summary = state.openVikingSummary.ifBlank { null },
                     onClick = { onAction(AgentMemoryAction.OpenOpenVikingSettings) },
                 )
             }
@@ -353,7 +363,7 @@ private fun MemoryDocumentCard(
 ) {
     val colors = MiuixTheme.colorScheme
     val isCoui = LocalUiStyle.current == AppearanceUiStyle.COUI
-    val overLimit = state.draftBytes > state.maxBytes
+    val overLimit = !state.draftSizePending && state.draftBytes > state.maxBytes
     val cardContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         Row(
             modifier = Modifier
@@ -562,7 +572,7 @@ private fun MemorySaveBar(
     onDiscard: () -> Unit,
     onSave: () -> Unit,
 ) {
-    val overLimit = state.draftBytes > state.maxBytes
+    val overLimit = !state.draftSizePending && state.draftBytes > state.maxBytes
     val uiStyle = LocalUiStyle.current
     AnimatedVisibility(
         visible = !state.isLoading && (state.hasUnsavedChanges || state.isSaving),

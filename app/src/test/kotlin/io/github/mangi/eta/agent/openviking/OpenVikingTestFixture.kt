@@ -45,6 +45,7 @@ internal class FakeOpenVikingApi : OpenVikingSyncApi {
     val creates = AtomicInteger()
     val batches = AtomicInteger()
     val commits = AtomicInteger()
+    val commitRequests = java.util.concurrent.CopyOnWriteArrayList<CommitRequest>()
     val polls = AtomicInteger()
     val inFlight = AtomicInteger()
     val maxInFlight = AtomicInteger()
@@ -66,6 +67,7 @@ internal class FakeOpenVikingApi : OpenVikingSyncApi {
         Unit
     }
     override fun commit(sessionId: String, request: CommitRequest): CommitResponse = call {
+        commitRequests += request
         CommitResponse("task-${commits.incrementAndGet()}")
     }
     override fun task(taskId: String): TaskStatusResponse = call { polls.incrementAndGet(); TaskStatusResponse(taskStatus, taskId) }

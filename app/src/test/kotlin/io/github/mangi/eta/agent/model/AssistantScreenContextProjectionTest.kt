@@ -28,11 +28,11 @@ class AssistantScreenContextProjectionTest {
             toolExecutor = AgentModelClient.ToolExecutor { error("不应执行工具") },
         )
         assertTrue(received)
-        assertFalse(AgentConversationCodec.encodeTranscriptForStorage(result.transcript).contains("PRIVATE_SCREEN_TEXT"))
+        assertTrue(result.contextSnapshot!!.messages.first().contentJson.contains("PRIVATE_SCREEN_TEXT"))
     }
 
     @Test
-    fun screenContentReachesModelButNotPersistentUserMessage() {
+    fun screenContentIsASeparateDurableTextBlock() {
         val user = AgentConversationCodec.userTextMessage("这个页面是什么意思？")
         AssistantScreenContextProjection.attach(user, "PRIVATE_APP_CONTENT")
         val messages = JSONArray().put(user)
@@ -45,8 +45,9 @@ class AssistantScreenContextProjectionTest {
         assertFalse(projected.toString().contains("_eta_assistant_screen_context"))
         assertEquals(original, messages.toString())
         val history = AgentConversationCodec.transcript(messages, 0)
-        assertEquals("这个页面是什么意思？", history.single().content)
-        assertFalse(AgentConversationCodec.encodeTranscriptForStorage(history).contains("PRIVATE_APP_CONTENT"))
+        assertEquals("这个页面是什么意思？", AssistantScreenContextProjection.userText(user))
+        val restored = AgentConversationCodec.decodeTranscript(AgentConversationCodec.encodeTranscriptForStorage(history))
+        assertEquals(user.toString(), AgentConversationCodec.toJsonObject(restored.single()).toString())
     }
 
     @Test
@@ -64,7 +65,7 @@ class AssistantScreenContextProjectionTest {
         assertEquals(first.toString(), second.toString())
         assertEquals("user-1", first.getJSONObject(0).getString("_eta_message_id"))
         assertEquals(3, first.getJSONObject(0).getJSONArray("content").length())
-        assertEquals(2, user.getJSONArray("content").length())
+        assertSame(user, first.getJSONObject(0))
         assertSame(tool, first.getJSONObject(1))
     }
 

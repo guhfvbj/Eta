@@ -39,7 +39,9 @@ import io.github.mangi.eta.ui.components.coui.CouiScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiSwitchPreference
 import io.github.mangi.eta.ui.components.coui.rememberCouiDialogMaterial
 import io.github.mangi.eta.ui.model.AgentModelPickerProjector
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -55,14 +57,14 @@ internal fun ConversationTitleSettingsScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val providers by ProviderRepository.providersFlow().collectAsState(initial = emptyList())
-    val primaryProviderId by RuntimeConfigRepository.selectedProviderIdFlow().collectAsState(initial = null)
-    val primaryModelId by RuntimeConfigRepository.selectedModelIdFlow().collectAsState(initial = null)
-    val titleSettings by RuntimeConfigRepository.conversationTitleSettingsFlow()
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
+    val primaryProviderId by remember { RuntimeConfigRepository.selectedProviderIdFlow() }.collectAsState(initial = null)
+    val primaryModelId by remember { RuntimeConfigRepository.selectedModelIdFlow() }.collectAsState(initial = null)
+    val titleSettings by remember { RuntimeConfigRepository.conversationTitleSettingsFlow() }
         .collectAsState(initial = ConversationTitleSettings())
 
     LaunchedEffect(Unit) {
-        RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance)
+        withContext(Dispatchers.IO) { RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance) }
     }
 
     val pickerState = remember(providers, primaryProviderId, primaryModelId) {

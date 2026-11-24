@@ -62,6 +62,33 @@ class AgentToolOutputFolderTest {
         assertFalse(result.getString("preview").contains("分段重读该文件"))
     }
 
+    @Test fun wrappedReadFileUsesLargerBudgetWithoutToolInResult() {
+        val messages = history(output = JSONObject().put("content", "CODE".repeat(3_000)).toString())
+        val call = AgentModelClient.ToolCall("call-1", AgentToolGroupCatalog.CALL,
+            """{"name":"read_file","arguments":{"path":"src/File.kt"}}""")
+        messages.put(2, AgentConversationCodec.assistantHistoryMessage(JSONObject().put("content", ""), listOf(call)))
+
+        assertTrue(AgentToolOutputFolder.fold(messages, 1).changedMessages > 0)
+        val folded = messages.getJSONObject(3).getString("content")
+        val result = JSONObject(folded)
+        assertFalse(result.has("tool"))
+        assertTrue(folded.length in (AgentToolOutputFolder.MAX_FOLDED_CHARS + 1)..AgentToolOutputFolder.MAX_READ_FILE_FOLDED_CHARS)
+        assertTrue(result.getString("preview").contains("不要从头重读"))
+    }
+
+    @Test fun smallContextWindowFoldsOldResultsWithinTheDefaultTail() {
+        val messages = history(output = "x".repeat(7_000))
+        val original = messages.toString()
+        assertEquals(0, AgentToolOutputFolder.fold(messages, 1, contextWindow = null).changedMessages)
+        assertEquals(original, messages.toString())
+
+        val expected = JSONArray(original)
+        assertEquals(6, AgentToolOutputFolder.fold(expected, 1, contextWindow = 64_000).changedMessages)
+        for (index in 14 until messages.length()) {
+            assertEquals(messages.getJSONObject(index).toString(), expected.getJSONObject(index).toString())
+        }
+    }
+
     @Test fun protectsAtLeast120KOfTailAndDoesNotFoldSmallOrStructuredContent() {
         val short = history(rounds = 14, output = "x".repeat(6_001))
         assertEquals(0, AgentToolOutputFolder.fold(short, 1).changedMessages)
@@ -191,7 +218,7 @@ class AgentToolOutputFolderTest {
             val before = messages.toString()
             val config = config(window, enabled)
             val session = AgentContextSession(config, messages, 1, "stable", unusedProvider(), AgentRunController(),
-                { emptySet() }, {}, {})
+                {}, {})
             session.captureRequest()
             session.observeInputTokens(328_000)
             repeat(3) {
@@ -207,79 +234,95 @@ class AgentToolOutputFolderTest {
         }
     }
 
-    @Test fun pressurePrunesBeforeSummarizingAndPreservesCalibratedUsageJournalAndCheckpoint() {
+    @Test fun normalCompactionUsesTheUnfoldedPrefixAtNinetyPercent() {
+        val messages = history(rounds = 32, output = "CODE".repeat(5_000), endTurn = false)
+        val original = messages.toString()
+        assertTrue(AgentToolOutputFolder.fold(JSONArray(original), 1).changedMessages > 0)
+        var requests = 0
+        val summaryProvider = summaryProvider { request ->
+            requests++
+            assertEquals(original, messages.toString())
+            assertFalse(request.messages.toString().contains("older_tool_output_folded"))
+            assertTrue(request.messages.getJSONObject(request.messages.length() - 1).getBoolean("_eta_compaction_prompt"))
+        }
+        val session = AgentContextSession(config(), messages, 1, "pressure", summaryProvider, AgentRunController(),
+            {}, {}, enableCacheReuse = true)
+        session.captureRequest()
+        session.observeInputTokens(517_499)
+        session.compact()
+        assertEquals(0, requests)
+        assertEquals(original, messages.toString())
+
+        session.captureRequest()
+        session.observeInputTokens(517_500)
+        session.compact()
+        assertEquals(1, requests)
+        val snapshot = checkNotNull(session.snapshot())
+        assertTrue(snapshot.messages.any { it.contextSummary })
+        assertFalse(snapshot.messages.any { it.content.contains("older_tool_output_folded") })
+    }
+
+    @Test fun emergencyFoldsOldResultsBeforeSummarizingAndPreservesTheJournal() {
         val messages = history(rounds = 32, output = "CODE".repeat(5_000), endTurn = false)
         val journal = JSONArray((0 until messages.length()).map(messages::getJSONObject))
         val original = journal.toString()
-        val config = config()
-        val session = AgentContextSession(config, messages, 1, "pressure", unusedProvider(), AgentRunController(),
-            { emptySet() }, {}, {}, { journal.length() })
-        session.prepareRequest(JSONArray())
+        val expected = JSONArray(original)
+        assertTrue(AgentToolOutputFolder.fold(expected, 1, 575_000).changedMessages > 0)
+        val snapshots = mutableListOf<AgentContextSnapshot>()
+        val summaryProvider = summaryProvider {
+            assertEquals(expected.toString(), messages.toString())
+        }
+        val session = AgentContextSession(config(), messages, 1, "emergency", summaryProvider, AgentRunController(),
+            {}, snapshots::add, { journal.length() }, enableCacheReuse = true)
         session.captureRequest()
-        session.observeInputTokens(500_000)
-        session.checkpoint()
-        val scale = session.snapshot()!!.tokenBaseline!!.boundedEstimateScale
-        val expected = JSONArray(messages.toString())
-        val saved = AgentToolOutputFolder.fold(expected, 1).savedTokens
-        assertTrue(saved > 0)
-        session.prepareRequest(JSONArray())
-        assertEquals(original, messages.toString())
-        session.compact() // The provider throws if pruning unnecessarily invokes a summary.
-        assertEquals(500_000 - (saved * scale).toInt(), session.effectiveTokens())
-        assertTrue(session.effectiveTokens() < 575_000 * 0.85)
-        assertEquals(expected.toString(), messages.toString())
+        session.observeInputTokens(580_000)
+        session.compact(force = true, emergency = true)
+
         assertEquals(original, journal.toString())
-        val snapshot = checkNotNull(session.snapshot())
-        assertTrue(snapshot.tokenBaseline!!.matches(snapshot.messages, config))
-        assertEquals(journal.length(), snapshot.consumedTranscriptMessages)
-        val after = messages.toString()
-        repeat(3) { session.prepareRequest(JSONArray()); session.compact() }
-        assertEquals(after, messages.toString())
-        session.captureRequest()
-        session.observeInputTokens(12_345)
-        session.prepareRequest(JSONArray())
-        assertEquals(12_345, session.effectiveTokens())
-        session.checkpoint()
-        assertEquals(12_345, session.snapshot()!!.tokenBaseline!!.lastContextTokens)
-        assertTrue(session.snapshot()!!.tokenBaseline!!.matches(session.snapshot()!!.messages, config))
+        assertEquals(AgentConversationCodec.transcript(expected, 1), snapshots.first().messages)
+        assertTrue(snapshots.last().messages.any { it.contextSummary })
+        assertEquals(journal.length(), snapshots.last().consumedTranscriptMessages)
     }
 
-    @Test fun pressurePruningPersistenceFailureLeavesLivePrefixAndUsageUntouched() {
+    @Test fun emergencyFoldingPersistenceFailureLeavesLivePrefixAndUsageUntouched() {
         val messages = history(rounds = 32, output = "CODE".repeat(5_000), endTurn = false)
         val original = messages.toString()
-        var fail = true
         val session = AgentContextSession(config(), messages, 1, "atomic", unusedProvider(), AgentRunController(),
-            { emptySet() }, {}, { if (fail) error("storage unavailable") })
+            {}, { error("storage unavailable") })
         session.captureRequest()
-        session.observeInputTokens(500_000)
-        assertThrows(IllegalStateException::class.java) { session.compact() }
+        session.observeInputTokens(580_000)
+        assertThrows(IllegalStateException::class.java) { session.compact(force = true, emergency = true) }
         assertEquals(original, messages.toString())
-        assertEquals(500_000, session.effectiveTokens())
+        assertEquals(580_000, session.effectiveTokens())
         assertNull(session.snapshot())
-        fail = false
-        session.compact()
-        assertNotEquals(original, messages.toString())
-        assertNotNull(session.snapshot())
     }
 
-    @Test fun cancelledPressurePruningDoesNotPersistOrRewriteAndFinalStorageFailureKeepsAnswer() {
+    @Test fun cancelledEmergencyFoldingAndFailedFinalSummaryKeepTheLivePrefix() {
         val controller = AgentRunController()
         val messages = history(rounds = 32, output = "CODE".repeat(5_000), endTurn = false)
         val original = messages.toString()
         val cancelled = AgentContextSession(config(), messages, 1, "cancelled", unusedProvider(), controller,
-            { emptySet() }, {}, { fail("cancelled pruning must not persist") })
-        cancelled.captureRequest()
-        cancelled.observeInputTokens(500_000)
+            {}, { fail("cancelled pruning must not persist") })
         controller.cancel()
-        assertThrows(Exception::class.java) { cancelled.compact() }
+        assertThrows(Exception::class.java) { cancelled.compact(force = true, emergency = true) }
         assertEquals(original, messages.toString())
-        val finalSession = AgentContextSession(config(), messages, 1, "final", unusedProvider(), AgentRunController(),
-            { emptySet() }, {}, { error("storage unavailable") })
+
+        val finalSession = AgentContextSession(config(), messages, 1, "final", summaryProvider {}, AgentRunController(),
+            {}, { error("storage unavailable") })
         finalSession.captureRequest()
-        finalSession.observeInputTokens(500_000)
+        finalSession.observeInputTokens(517_500)
         finalSession.compact(final = true)
         assertEquals(original, messages.toString())
         assertNotNull(finalSession.snapshot())
+    }
+
+    private fun summaryProvider(checkRequest: (ProviderRequest) -> Unit) = object : AgentProviderClient by unusedProvider() {
+        override fun complete(request: ProviderRequest, runController: AgentRunController,
+            onEvent: (ProviderEvent) -> Unit): ProviderResponse {
+            checkRequest(request)
+            return ProviderResponse(JSONObject().put("role", "assistant").put("content", "Completed tasks")
+                .put("finish_reason", "stop"))
+        }
     }
 
     private fun config(window: Int? = 575_000, enabled: Boolean = true) = AgentModelClient.ModelConfig(

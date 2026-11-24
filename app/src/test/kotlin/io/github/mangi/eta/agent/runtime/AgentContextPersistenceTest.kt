@@ -106,7 +106,6 @@ class AgentContextPersistenceTest {
         val entry = SubagentSessionStore.create("persisted-child", SubagentProfile.CODER)
         entry.history = listOf(AgentModelClient.ConversationMessage("user", "task".repeat(10_000)),
             AgentModelClient.ConversationMessage("assistant", toolCallsJson = """[{"id":"open","function":{"name":"read_file","arguments":"{}"}}]"""))
-        entry.openedMcpGroups.add("mcp:files")
         val baseline = AgentContextTokenBaseline(210_000, 2, "fingerprint", 200, "model")
         val state = AgentConversationRuntimeState(tokenBaseline = baseline,
             subagents = SubagentSessionStore.export("persisted-child"))
@@ -119,7 +118,6 @@ class AgentContextPersistenceTest {
         SubagentSessionStore.restore("persisted-child", restored.subagents)
         val child = SubagentSessionStore.get("persisted-child", entry.subagentId)!!
         assertFalse(child.running.get())
-        assertEquals(setOf("mcp:files"), child.openedMcpGroups)
         assertTrue(child.history.last().content.contains("TOOL_INTERRUPTED"))
         assertEquals("sub_2", SubagentSessionStore.create("persisted-child", SubagentProfile.EXPLORE).subagentId)
     }

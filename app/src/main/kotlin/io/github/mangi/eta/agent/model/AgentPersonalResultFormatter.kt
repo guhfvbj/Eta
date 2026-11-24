@@ -18,6 +18,8 @@ internal object AgentPersonalResultFormatter {
                 "ov_memory_forget" -> "删除记忆"
                 "ov_read" -> "读取内容"
                 "ov_list" -> "列出目录"
+                "ov_grep" -> "匹配文本行"
+                "ov_glob" -> "匹配路径"
                 else -> "搜索资料"
             }
             "memory_get", "character_memory_get" -> {

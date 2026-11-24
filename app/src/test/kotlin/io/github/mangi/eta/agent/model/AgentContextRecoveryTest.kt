@@ -23,7 +23,7 @@ class AgentContextRecoveryTest {
         var transcriptSize = 0
         val session = AgentContextSession(config.copy(autoCompactionEnabled = false), messages, 1,
             "operation", provider { _, _ -> error("No compaction expected") }, AgentRunController(),
-            { emptySet() }, {}, saved::add, transcriptSize = { transcriptSize })
+            {}, saved::add, transcriptSize = { transcriptSize })
         session.checkpoint()
         session.checkpoint()
         session.compact()
@@ -51,7 +51,7 @@ class AgentContextRecoveryTest {
         var attempts = 0
         val session = AgentContextSession(config.copy(autoCompactionEnabled = false), messages(), 1,
             "operation", provider { _, _ -> error("No compaction expected") }, AgentRunController(),
-            { emptySet() }, {}, { if (++attempts == 1) error("storage unavailable") })
+            {}, { if (++attempts == 1) error("storage unavailable") })
         assertThrows(IllegalStateException::class.java) { session.checkpoint() }
         assertNotNull(session.snapshot())
         session.checkpoint()
@@ -80,8 +80,8 @@ class AgentContextRecoveryTest {
     }
 
     @Test
-    fun automaticCompactionUsesObservedBaselinePlusEstimatedDeltaAtEightyFivePercent() {
-        for (input in listOf(null, 300_000, 764_000, 765_000)) {
+    fun automaticCompactionUsesObservedBaselinePlusEstimatedDeltaAtNinetyPercent() {
+        for (input in listOf(null, 300_000, 809_000, 810_000)) {
             var summaries = 0
             val events = mutableListOf<AgentEvent>()
             val result = AgentModelClient.complete(config, "继续",
@@ -96,11 +96,11 @@ class AgentContextRecoveryTest {
                         response("完成")
                     }
                 })
-            assertEquals(if (input == 765_000) 1 else 0, summaries)
+            assertEquals(if (input == 810_000) 1 else 0, summaries)
             assertEquals("完成", result.content)
             val completed = events.filterIsInstance<AgentEvent.ContextCompaction>().lastOrNull()
-            if (input == 765_000) {
-                assertTrue(completed!!.tokensBefore!! >= 765_000)
+            if (input == 810_000) {
+                assertTrue(completed!!.tokensBefore!! >= 810_000)
                 assertNull(completed.tokensAfter)
             } else assertNull(completed)
         }
@@ -141,8 +141,8 @@ class AgentContextRecoveryTest {
         val session = AgentContextSession(config, messages, 1, "operation", provider { _, _ ->
             summaries++
             response("历史已完成。")
-        }, AgentRunController(), { emptySet() }, {}, {})
-        session.observeInputTokens(765_000)
+        }, AgentRunController(), {}, {})
+        session.observeInputTokens(810_000)
         session.compact()
         session.compact()
         assertEquals(1, summaries)
@@ -158,7 +158,7 @@ class AgentContextRecoveryTest {
             val session = AgentContextSession(config, messages, 1, "operation", provider { _, _ ->
                 requests++
                 throw AgentModelFailure(code, true, "fixture")
-            }, AgentRunController(), { emptySet() }, {}, { fail("失败摘要不能提交") })
+            }, AgentRunController(), {}, { fail("失败摘要不能提交") })
             val failure = assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }
             assertEquals(code, failure.code)
             assertEquals(1, requests)
@@ -176,7 +176,7 @@ class AgentContextRecoveryTest {
             val session = AgentContextSession(config, messages, 1, "operation", provider { _, _ ->
                 requests++
                 response(content, stop)
-            }, AgentRunController(), { emptySet() }, {}, { fail("不应提交无效摘要") })
+            }, AgentRunController(), {}, { fail("不应提交无效摘要") })
             val failure = assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }
             assertEquals("CONTEXT_SUMMARY_INVALID", failure.code)
             assertEquals(1, requests)
@@ -193,7 +193,7 @@ class AgentContextRecoveryTest {
             requests++
             assertEquals(16_384, request.outputLimit)
             response("头" + "长".repeat(24_498) + "尾")
-        }, AgentRunController(), { emptySet() }, {}, summaries::add)
+        }, AgentRunController(), {}, summaries::add)
         session.compact(force = true)
         assertEquals(1, requests)
         assertEquals(1, summaries.size)
@@ -207,43 +207,6 @@ class AgentContextRecoveryTest {
     }
 
     @Test
-    fun contextPressurePrunesTwenty60KToolResultsBeforeTheProviderRequest() {
-        val source = JSONArray().put(JSONObject().put("role", "system").put("content", "fixed"))
-            .put(AgentConversationCodec.userTextMessage("继续"))
-        // 每步四条 15K 终端结果，共 60K × 20 步；估算成本超过 300K 窗口的 85%。
-        val output = "fun step() = value + 1\n".repeat(750).take(15_000)
-        repeat(20) { index ->
-            val calls = (0 until 4).map { tool ->
-                AgentModelClient.ToolCall("read-$index-$tool", "terminal", """{"command":"sed -n '1,500p' File$tool.kt"}""")
-            }
-            source.put(AgentConversationCodec.assistantHistoryMessage(JSONObject().put("content", ""), calls))
-            calls.forEach { source.put(AgentConversationCodec.toolResultMessage(it, AgentModelClient.ToolResult(output))) }
-        }
-        val before = source.toString().length
-        val protectedStart = 2 + (20 - 8) * 5
-        val tail = (protectedStart until source.length()).map { source.getJSONObject(it).toString() }
-        var requests = 0
-        val loop = AgentLoop(config.copy(contextWindow = 300_000), source, JSONArray(), provider { request, _ ->
-            requests++
-            assertEquals(ProviderRequestPurpose.CHAT, request.purpose)
-            val after = request.messages.toString().length
-            assertTrue("original history chars=$before", before > 1_200_000)
-            assertTrue("folded request chars=$after", after in 480_000..660_000)
-            assertTrue(after < before * 0.55)
-            assertEquals(48, (0 until protectedStart).count { index ->
-                val message = request.messages.getJSONObject(index)
-                message.optString("role") == "tool" && JSONObject(message.getString("content")).optBoolean("older_tool_output_folded")
-            })
-            tail.forEachIndexed { index, original ->
-                assertEquals(original, request.messages.getJSONObject(protectedStart + index).toString())
-            }
-            response("完成")
-        }, { error("历史工具不应重放") }, AgentRunController(), AgentTraceFormatter(), {}, systemCount = 1)
-        assertEquals("完成", loop.run().content)
-        assertEquals(1, requests)
-    }
-
-    @Test
     fun summaryToolCallAndLaterInvalidRollingChunkNeverCommitPartialSummary() {
         for (streamed in listOf(false, true)) {
             val original = messages()
@@ -253,7 +216,7 @@ class AgentContextRecoveryTest {
                 ProviderResponse(JSONObject().put("role", "assistant").put("content", "invalid")
                     .put("finish_reason", "stop").put("tool_calls", JSONArray().put(JSONObject()
                         .put("id", "forbidden").put("function", JSONObject().put("name", "read_file").put("arguments", "{}")))))
-            }, AgentRunController(), { emptySet() }, {}, { fail("tool summary must not commit") })
+            }, AgentRunController(), {}, { fail("tool summary must not commit") })
             assertEquals("CONTEXT_SUMMARY_INVALID", assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }.code)
             assertEquals(before, original.toString())
             assertNull(session.snapshot())
@@ -268,7 +231,7 @@ class AgentContextRecoveryTest {
         var calls = 0
         val session = AgentContextSession(config, original, 1, "operation", provider { _, _ ->
             if (++calls == 1) response("valid first chunk") else response("", "length")
-        }, AgentRunController(), { emptySet() }, {}, { fail("partial rolling summary must not commit") })
+        }, AgentRunController(), {}, { fail("partial rolling summary must not commit") })
         assertEquals("CONTEXT_SUMMARY_INVALID", assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }.code)
         assertEquals(2, calls)
         assertEquals(before, original.toString())
@@ -307,7 +270,7 @@ class AgentContextRecoveryTest {
         )
         assertEquals("完成", loop.run().content)
         assertEquals(2, requests)
-        assertTrue(loop.contextSnapshot()!!.lastContextTokens!! < 765_000)
+        assertTrue(loop.contextSnapshot()!!.lastContextTokens!! < 810_000)
     }
 
     @Test
@@ -318,7 +281,7 @@ class AgentContextRecoveryTest {
         val session = AgentContextSession(config, messages, 1, "operation", provider { _, _ ->
             controller.cancel()
             response("不应提交")
-        }, controller, { emptySet() }, {}, { fail("取消时不能提交") })
+        }, controller, {}, { fail("取消时不能提交") })
         assertThrows(Exception::class.java) { session.compact(force = true) }
         assertEquals(original, messages.toString())
         assertNull(session.snapshot())
@@ -376,7 +339,7 @@ class AgentContextRecoveryTest {
             var committed = false
             val session = AgentContextSession(config, source, 1, "cancelled-summary", provider { _, _ ->
                 throw cancel
-            }, AgentRunController(), { emptySet() }, {}, { committed = true })
+            }, AgentRunController(), {}, { committed = true })
             assertThrows(cancel.javaClass) { session.compact(force = true, emergency = true) }
             assertFalse(committed)
             assertEquals(before, source.toString())
@@ -389,7 +352,7 @@ class AgentContextRecoveryTest {
         val before = source.toString()
         val session = AgentContextSession(config, source, 1, "emergency", provider { _, _ ->
             response("truncated summary", "length")
-        }, AgentRunController(), { emptySet() }, {}, { error("storage unavailable") })
+        }, AgentRunController(), {}, { error("storage unavailable") })
         session.observeInputTokens(700_000)
         assertThrows(IllegalStateException::class.java) { session.compact(force = true, emergency = true) }
         assertEquals(before, source.toString())
@@ -441,7 +404,7 @@ class AgentContextRecoveryTest {
                     })
             }
             val snapshot = AgentContextSnapshot.decode(failure.contextSnapshot!!.encode())!!
-            assertTrue(snapshot.lastContextTokens!! >= bounded.contextWindow!! * 0.85)
+            assertTrue(snapshot.lastContextTokens!! >= bounded.contextWindow!! * 0.90)
             assertEquals("pending", snapshot.messages.last().toolCallId)
             assertTrue(snapshot.messages.last().content.contains("TOOL_INTERRUPTED"))
             assertEquals(failure.transcript.size, snapshot.consumedTranscriptMessages)

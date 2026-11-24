@@ -5,6 +5,10 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalResources
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.model.AgentRecipeToolCatalog
+import io.github.mangi.eta.agent.model.AgentToolGroupCatalog
+import io.github.mangi.eta.agent.model.AgentToolSearchCatalog
+import io.github.mangi.eta.agent.tool.ToolRecipeConstants
 
 /** 浮窗只保存语义状态，文案在渲染时根据当前系统语言解析。 */
 internal sealed interface AgentOverlayStatus {
@@ -48,6 +52,7 @@ internal fun AgentOverlayStatus.localizedText(resources: Resources): String = wh
 internal fun toolDisplayName(name: String): String = toolDisplayName(LocalResources.current, name)
 
 internal fun toolDisplayName(resources: Resources, name: String): String {
+    if (name.startsWith(ToolRecipeConstants.TOOL_PREFIX)) return name.removePrefix(ToolRecipeConstants.TOOL_PREFIX)
     val resource = toolDisplayNameResource(name) ?: return io.github.mangi.eta.agent.model.AgentPhoneToolCatalog.entries.firstOrNull { it.name == name }?.title
         ?: io.github.mangi.eta.agent.context.PersonalSearchTools.searches.firstOrNull { it.name == name }?.title ?: name
     return resources.getString(resource)
@@ -55,8 +60,11 @@ internal fun toolDisplayName(resources: Resources, name: String): String {
 
 @StringRes
 internal fun toolDisplayNameResource(name: String): Int? = when (name) {
-    "tools_use_group" -> R.string.tool_tools_use_group
-    "tools_search" -> R.string.tool_tools_search
+    AgentToolGroupCatalog.USE_GROUP -> R.string.tool_tools_use_group
+    AgentToolSearchCatalog.SEARCH -> R.string.tool_tools_search
+    AgentToolGroupCatalog.CALL -> R.string.tool_tool_call
+    AgentRecipeToolCatalog.AUTHOR_TOOL -> R.string.recipe_author_tool
+    AgentRecipeToolCatalog.LIST_RECIPES -> R.string.recipe_list_tool
     "observe_screen" -> R.string.tool_observe_screen
     "release_gui" -> R.string.tool_release_gui
     "present_to_user" -> R.string.tool_present_to_user
@@ -106,6 +114,8 @@ internal fun toolDisplayNameResource(name: String): Int? = when (name) {
     "ov_read" -> R.string.tool_ov_read
     "ov_list" -> R.string.tool_ov_list
     "ov_search" -> R.string.tool_ov_search
+    "ov_grep" -> R.string.tool_ov_grep
+    "ov_glob" -> R.string.tool_ov_glob
     "set_alarm" -> R.string.tool_set_alarm
     "set_timer" -> R.string.tool_set_timer
     "device_status" -> R.string.tool_device_status

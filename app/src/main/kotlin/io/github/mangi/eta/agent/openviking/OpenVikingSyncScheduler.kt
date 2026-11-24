@@ -53,14 +53,29 @@ internal object OpenVikingSyncScheduler {
         val now = System.currentTimeMillis()
         val due = nextDue(EtaDatabase.get(context), s, now, force)
         if (due == null) { scheduler.cancel(JOB_ID); return@withLock }
+        scheduleIfNeeded(context, scheduler, connection, due, now, force, s.allowMeteredSync)
+    }
+
+    internal fun scheduleIfNeeded(
+        context: Context,
+        scheduler: JobScheduler,
+        connection: String,
+        due: Long,
+        now: Long,
+        force: Boolean,
+        allowMeteredSync: Boolean,
+    ) {
         val prior = scheduler.getPendingJob(JOB_ID)
-        if (prior?.extras?.getString("connection") == connection && prior.extras.getLong("due_at", Long.MAX_VALUE) <= due &&
-            (!force || prior.extras.getBoolean("force"))) return@withLock
+        if (prior?.extras?.getString("connection") == connection &&
+            prior.requiredNetwork?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == !allowMeteredSync &&
+            prior.extras.getLong("due_at", Long.MAX_VALUE) <= due &&
+            (!force || prior.extras.getBoolean("force"))) return
+        val networkType = if (allowMeteredSync) JobInfo.NETWORK_TYPE_ANY else JobInfo.NETWORK_TYPE_UNMETERED
         val extras = PersistableBundle().apply {
             putString("connection", connection); putLong("due_at", due); putBoolean("force", force)
         }
         val job = JobInfo.Builder(JOB_ID, ComponentName(context, OpenVikingSyncJobService::class.java))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setMinimumLatency((due - now).coerceAtLeast(0))
+            .setRequiredNetworkType(networkType).setMinimumLatency((due - now).coerceAtLeast(0))
             .setPersisted(true).setExtras(extras).setBackoffCriteria(30_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL).build()
         if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS) AndroidAgentLogger.warn("OpenViking sync scheduling unavailable")
     }
@@ -76,14 +91,17 @@ internal object OpenVikingSyncScheduler {
         // After process death a SENDING operation may be the only remaining work. Wake after
         // its lease expires so recoverSending quarantines it instead of silently abandoning it.
         if (ops.any { it.state == "SENDING" }) candidates += maxOf(now + 1_000, (state?.leaseUntil ?: 0) + 1_000)
-        if (ops.any { it.state == "UNCERTAIN" }) return candidates.minOrNull()
+        if (ops.any { it.state == "UNCERTAIN" && it.kind == "CREATE" }) candidates += now + 1_000
+        if (ops.any { it.state == "UNCERTAIN" && it.kind != "CREATE" }) return candidates.minOrNull()
         val retry = ops.filter { it.state == "RETRY" }
         if (retry.isNotEmpty()) return (candidates + retry.map { maxOf(now + 1_000, it.nextAttemptAt) }).minOrNull()
         val availableAt = maxOf(now + 1_000, (state?.leaseUntil ?: 0) + 1_000)
+        val extracting = ops.filter { it.state == "POLLING" }.mapTo(mutableSetOf()) { it.sessionId }
         for (session in dao.sessions(connection)) {
             if (dao.pending(session.id).isNotEmpty()) candidates += availableAt
-            if (session.ackedSeq <= session.archivedSeq) continue
-            val priority = force || dao.explicitPending(session.id, session.archivedSeq) > 0
+            if (session.id in extracting || session.ackedSeq <= session.archivedSeq) continue
+            val priority = force || dao.cache(connection, "closed_epoch", "${session.localScopeKey}:${session.contextEpoch}") != null ||
+                dao.explicitPending(session.id, session.archivedSeq) > 0
             val due = priority ||
                 dao.pendingTokens(session.id, session.archivedSeq) >= s.commitTokenThreshold ||
                 dao.pendingTurns(session.id, session.archivedSeq) >= s.commitTurnThreshold
@@ -94,12 +112,12 @@ internal object OpenVikingSyncScheduler {
         return candidates.minOrNull()
     }
 
-    fun networkAllowed(context: Context): Boolean {
+    fun networkAllowed(context: Context, allowMeteredSync: Boolean): Boolean {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
         val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
         return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            (allowMeteredSync || capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
     }
     private fun warn(failure: Throwable) = AndroidAgentLogger.warnThrottled("openviking_schedule") {
         "OpenViking scheduling unavailable: type=${failure.safeLogType()}"

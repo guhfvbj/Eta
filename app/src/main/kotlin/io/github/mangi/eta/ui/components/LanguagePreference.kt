@@ -4,19 +4,23 @@ import android.os.LocaleList
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.mangi.eta.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.mangi.eta.data.model.AppearanceUiStyle
 import io.github.mangi.eta.data.repository.LanguageSettingsRepository
 import io.github.mangi.eta.ui.app.LocalUiStyle
@@ -32,23 +36,20 @@ internal fun LanguagePreference(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val repository = remember(context.applicationContext) {
-        LanguageSettingsRepository(context.applicationContext)
-    }
-    var selectedLocale by remember(repository, configuration) {
-        mutableStateOf(repository.selectedLocale())
-    }
+    val appContext = context.applicationContext
+    val scope = rememberCoroutineScope()
+    var localeState by remember(appContext) { mutableStateOf<Pair<LanguageSettingsRepository, java.util.Locale?>?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, repository) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                selectedLocale = repository.selectedLocale()
+    LaunchedEffect(lifecycleOwner, appContext, configuration) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val currentRepository = localeState?.first
+            localeState = withContext(Dispatchers.IO) {
+                val repository = currentRepository ?: LanguageSettingsRepository(appContext)
+                repository to repository.selectedLocale()
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-
+    val (repository, selectedLocale) = localeState ?: return
     val locales = repository.supportedLocales
     val labels = listOf(stringResource(R.string.settings_language_system)) +
         locales.map { it.getDisplayName(it) }
@@ -57,8 +58,13 @@ internal fun LanguagePreference(
     } ?: 0
     val onSelect: (Int) -> Unit = { index ->
         if (index in labels.indices) {
-            repository.selectLocale(if (index == 0) null else locales[index - 1])
-            selectedLocale = repository.selectedLocale()
+            scope.launch {
+                val locale = if (index == 0) null else locales[index - 1]
+                localeState = withContext(Dispatchers.IO) {
+                    repository.selectLocale(locale)
+                    repository to repository.selectedLocale()
+                }
+            }
         }
     }
 

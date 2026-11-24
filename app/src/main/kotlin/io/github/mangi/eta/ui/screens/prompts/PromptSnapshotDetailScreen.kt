@@ -1,7 +1,5 @@
 package io.github.mangi.eta.ui.screens.prompts
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,17 +13,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.model.AgentRequestSnapshot
 import io.github.mangi.eta.agent.model.AgentSnapshotAnalysis
 import io.github.mangi.eta.agent.model.SegmentChangeState
-import io.github.mangi.eta.agent.model.SystemSegmentKind
 import io.github.mangi.eta.ui.components.EtaArrowPreference
 import io.github.mangi.eta.ui.components.EtaActionPreference
 import io.github.mangi.eta.ui.components.EtaExpandPreference
@@ -35,9 +32,11 @@ import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
 import io.github.mangi.eta.ui.components.EtaPreferenceIcon
 import io.github.mangi.eta.ui.components.EtaScaffoldPage as MiuixScaffoldPage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.io.File
 
 /**
  * 快照详情：概览 → 与基准的差异 → system 分段 → 工具清单。
@@ -50,43 +49,36 @@ internal fun PromptSnapshotDetailScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val resources = LocalResources.current
-    val file = remember(fileName) { AgentRequestSnapshot.list().firstOrNull { it.name == fileName } }
-    val json = remember(fileName) { file?.let(AgentRequestSnapshot::read) }
-    var baseName by remember { mutableStateOf(AgentRequestSnapshot.baseName()) }
-    var expandedSegment by remember { mutableStateOf<Int?>(null) }
-    var showTools by remember { mutableStateOf(false) }
-    var pendingExport by remember { mutableStateOf<File?>(null) }
+    val scope = rememberCoroutineScope()
+    val result = rememberPromptSnapshot(fileName)
+    val loaded = result?.snapshot
+    val export = rememberPromptSnapshotExport()
+    val initialBase = rememberPromptPageData { AgentRequestSnapshot.baseName() }
+    var baseName by remember(fileName, initialBase) { mutableStateOf(initialBase) }
+    var expandedSegment by remember(fileName) { mutableStateOf<Int?>(null) }
+    var showTools by remember(fileName) { mutableStateOf(false) }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        val target = pendingExport
-        pendingExport = null
-        if (uri == null || target == null) return@rememberLauncherForActivityResult
-        val ok = runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { output -> output.write(target.readBytes()) } != null
-        }.getOrDefault(false)
-        toast(context, resources.getString(if (ok) R.string.prompt_snapshot_exported else R.string.prompt_snapshot_export_failed))
-    }
-
-    val baseJson = remember(baseName, fileName) {
-        if (baseName == null || baseName == fileName) {
-            null
-        } else {
-            AgentRequestSnapshot.list().firstOrNull { it.name == baseName }?.let(AgentRequestSnapshot::read)
+    val json = loaded?.json
+    val selectedBase = baseName
+    val diff = androidx.compose.runtime.produceState<io.github.mangi.eta.agent.model.SnapshotDiff?>(null, selectedBase, json) {
+        value = null
+        if (json != null && selectedBase != null && selectedBase != fileName) {
+            value = withContext(Dispatchers.IO) {
+                val base = AgentRequestSnapshot.list().firstOrNull { it.name == selectedBase }
+                    ?.let(AgentRequestSnapshot::read)
+                base?.let { AgentSnapshotAnalysis.diff(it, json) }
+            }
         }
-    }
-    val diff = remember(baseJson, json) {
-        if (baseJson != null && json != null) AgentSnapshotAnalysis.diff(baseJson, json) else null
-    }
+    }.value
 
-    if (json == null) {
+    if (loaded == null || json == null) {
         MiuixScaffoldPage(title = stringResource(R.string.prompt_snapshot_detail_title), onBack = onBack) {
             item(key = "missing") {
                 EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     Text(
-                        text = stringResource(R.string.prompt_snapshot_missing),
+                        text = stringResource(
+                            if (result == null) R.string.prompt_effective_loading else R.string.prompt_snapshot_missing,
+                        ),
                         style = MiuixTheme.textStyles.footnote2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(16.dp),
@@ -144,8 +136,10 @@ internal fun PromptSnapshotDetailScreen(
                     startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Compare, tint = EtaPreferenceColors.Green) },
                     onClick = {
                         val next = if (baseName == fileName) null else fileName
-                        AgentRequestSnapshot.setBase(next)
-                        baseName = next
+                        scope.launch {
+                            withContext(Dispatchers.IO) { AgentRequestSnapshot.setBase(next) }
+                            baseName = next
+                        }
                     },
                 )
                 EtaPreferenceDivider(hasLeading = true)
@@ -154,19 +148,15 @@ internal fun PromptSnapshotDetailScreen(
                     summary = stringResource(R.string.prompt_snapshot_copy_all_hint),
                     startAction = { EtaPreferenceIcon(icon = Icons.Rounded.ContentCopy, tint = EtaPreferenceColors.Blue) },
                     onClick = {
-                        copyPromptText(context, systemText(system))
+                        copyPromptText(context, systemTextOf(system))
                     },
                 )
                 EtaPreferenceDivider(hasLeading = true)
                 EtaActionPreference(
                     title = stringResource(R.string.prompt_snapshot_export),
-                    summary = file?.name.orEmpty(),
+                    summary = loaded.file.name,
                     startAction = { EtaPreferenceIcon(icon = Icons.Rounded.IosShare, tint = EtaPreferenceColors.Orange) },
-                    onClick = {
-                        val target = file ?: return@EtaActionPreference
-                        pendingExport = target
-                        exportLauncher.launch(target.name)
-                    },
+                    onClick = { export(loaded) },
                 )
             }
         }
@@ -297,14 +287,13 @@ internal fun PromptSnapshotDetailScreen(
         items(system?.length() ?: 0, key = { index -> "seg-$index" }) { index ->
             val message = system?.optJSONObject(index) ?: return@items
             val text = message.optString("text")
-            val kind = AgentSnapshotAnalysis.classifySegment(text)
             val expanded = expandedSegment == index
             EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
                 EtaExpandPreference(
-expanded = expanded,
+                    expanded = expanded,
                     title = stringResource(
                         R.string.prompt_snapshot_segment_row,
-                        segmentLabel(kind),
+                        snapshotSegmentLabel(message),
                         message.optInt("chars"),
                     ),
                     summary = text.replace('\n', ' ').take(48),
@@ -328,7 +317,7 @@ expanded = expanded,
         item(key = "tools_toggle") {
             EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 EtaExpandPreference(
-expanded = showTools,
+                    expanded = showTools,
                     title = stringResource(
                         if (showTools) R.string.prompt_snapshot_collapse
                         else R.string.prompt_snapshot_tools_expand,
@@ -364,11 +353,5 @@ expanded = showTools,
     }
 }
 
-private fun systemText(system: org.json.JSONArray?): String = buildString {
-    for (index in 0 until (system?.length() ?: 0)) {
-        append(system?.optJSONObject(index)?.optString("text").orEmpty())
-        append("\n\n")
-    }
-}
 
 private const val NAME_LIMIT = 10

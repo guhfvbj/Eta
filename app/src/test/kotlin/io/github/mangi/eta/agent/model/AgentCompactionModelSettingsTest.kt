@@ -84,7 +84,7 @@ class AgentCompactionModelSettingsTest {
             for (current in listOf(config, config.copy(model = "subagent"))) {
                 captured.set(null)
                 val session = AgentContextSession(current, history(), 0, "test", fallbackProvider(current.model),
-                    AgentRunController(), { emptySet() }, {}, {})
+                    AgentRunController(), {}, {})
                 session.observeInputTokens(10_000) // 超过 8k 摘要窗口，但远低于主模型 192k 阈值。
                 session.compact()
                 assertNull(captured.get())
@@ -112,7 +112,7 @@ class AgentCompactionModelSettingsTest {
                 if (kind == "follow") AgentFeaturePreferences.set("compaction_custom", false, context)
                 if (kind == "deleted") EtaDatabase.get(context).providerDao().deleteProvider("summary-provider")
                 val result = AgentContextCompactor(current, fallbackProvider(current.model), AgentRunController())
-                    .compact(history(), 0, emptySet())
+                    .compact(history(), 0)
                 assertTrue(result.getJSONObject(0).optBoolean("_eta_context_summary"))
             }
         }

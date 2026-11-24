@@ -52,10 +52,15 @@ internal object Prefs {
         const val AGENT_SUBAGENT_ENABLED = "agent_subagent_enabled"
         const val AGENT_VIRTUAL_DISPLAY_ENABLED = "agent_virtual_display_enabled"
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
-        const val AGENT_MCP_LOADING_MODE = "agent_mcp_loading_mode"
-        const val MCP_LOADING_MODE_SEARCH = "search"
-        const val MCP_LOADING_MODE_GROUP = "group"
-        const val MCP_LOADING_MODE_OFF = "off"
+        const val AGENT_TOOL_LOADING_MODE = "agent_tool_loading_mode"
+        const val TOOL_LOADING_MODE_SEARCH = "search"
+        const val TOOL_LOADING_MODE_GROUP = "group"
+        const val TOOL_LOADING_MODE_OFF = "off"
+        const val TOOL_LOADING_MODE_ACTIVE = "agent_tool_loading_mode_active"
+        const val TOOL_LOADING_MODE_CONVERSATION = "agent_tool_loading_mode_conversation"
+        const val TOOL_LOADING_MODE_RECHECK = "agent_tool_loading_mode_recheck"
+        const val AGENT_MCP_EXPOSURE_DEFERRED = "agent_mcp_exposure_deferred"
+        internal const val NATIVE_GROUPS = "agent_native_tool_groups"
         const val AGENT_DISABLED_TOOLS_JSON = "agent_disabled_tools_json"
 
         /** 全部布尔开关及其默认值。 */
@@ -78,6 +83,7 @@ internal object Prefs {
             AGENT_AUTO_COMPACTION_ENABLED to true,
             AGENT_SUBAGENT_ENABLED to true,
             AGENT_VIRTUAL_DISPLAY_ENABLED to true,
+            AGENT_MCP_EXPOSURE_DEFERRED to true,
         )
 
         /** 由 Eta Runtime 最终裁决、不要求 Xposed 框架在线的开关。 */
@@ -91,6 +97,7 @@ internal object Prefs {
             AGENT_AUTO_COMPACTION_ENABLED,
             AGENT_SUBAGENT_ENABLED,
             AGENT_VIRTUAL_DISPLAY_ENABLED,
+            AGENT_MCP_EXPOSURE_DEFERRED,
         )
     }
 
@@ -166,17 +173,71 @@ internal object Prefs {
     /** Eta 设置页与 Runtime 使用的本地 Agent 配置，不依赖 LSPosed。 */
     fun localAgentPreferences(): SharedPreferences? = localAgent
 
-    fun mcpLoadingMode(): String = normalizeMcpLoadingMode(runCatching {
-        localAgent?.getString(Keys.AGENT_MCP_LOADING_MODE, Keys.MCP_LOADING_MODE_SEARCH)
-    }.getOrNull())
+    fun mcpToolExposureDeferred(): Boolean =
+        localAgent?.getBoolean(Keys.AGENT_MCP_EXPOSURE_DEFERRED, true) ?: true
 
-    fun setMcpLoadingMode(mode: String) {
-        localAgent?.edit()?.putString(Keys.AGENT_MCP_LOADING_MODE, normalizeMcpLoadingMode(mode))?.apply()
+    fun setMcpToolExposureDeferred(deferred: Boolean) {
+        localAgent?.edit()?.putBoolean(Keys.AGENT_MCP_EXPOSURE_DEFERRED, deferred)?.apply()
     }
 
-    private fun normalizeMcpLoadingMode(mode: String?): String = when (mode) {
-        Keys.MCP_LOADING_MODE_GROUP, Keys.MCP_LOADING_MODE_OFF -> mode
-        else -> Keys.MCP_LOADING_MODE_SEARCH
+    fun toolLoadingMode(): String =
+        normalizeToolLoadingMode(localAgent?.getString(Keys.AGENT_TOOL_LOADING_MODE, null))
+
+    fun setToolLoadingMode(mode: String) {
+        localAgent?.edit()?.putString(Keys.AGENT_TOOL_LOADING_MODE, normalizeToolLoadingMode(mode))?.apply()
+    }
+
+    @Synchronized
+    fun resolveToolLoadingMode(conversationId: String): String {
+        val prefs = localAgent ?: return toolLoadingMode()
+        if (conversationId.isBlank()) return toolLoadingMode()
+        if (prefs.getString(Keys.TOOL_LOADING_MODE_CONVERSATION, null) == conversationId &&
+            prefs.getString(Keys.TOOL_LOADING_MODE_RECHECK, null) != conversationId
+        ) {
+            return normalizeToolLoadingMode(prefs.getString(Keys.TOOL_LOADING_MODE_ACTIVE, null))
+        }
+        val mode = toolLoadingMode()
+        prefs.edit().putString(Keys.TOOL_LOADING_MODE_ACTIVE, mode)
+            .putString(Keys.TOOL_LOADING_MODE_CONVERSATION, conversationId)
+            .remove(Keys.TOOL_LOADING_MODE_RECHECK)
+            .remove(Keys.NATIVE_GROUPS)
+            .apply()
+        return mode
+    }
+
+    /** 压缩完成后，下次运行重新读取偏好并按保留的历史选择原生组。 */
+    @Synchronized
+    fun unlockToolLoadingModeAtCompaction(conversationId: String) {
+        val prefs = localAgent ?: return
+        if (conversationId.isBlank() ||
+            prefs.getString(Keys.TOOL_LOADING_MODE_CONVERSATION, null) != conversationId
+        ) return
+        prefs.edit().putString(Keys.TOOL_LOADING_MODE_RECHECK, conversationId).remove(Keys.NATIVE_GROUPS).apply()
+    }
+
+    internal data class NativeToolGroups(val groups: Set<String>, val frozen: Boolean)
+
+    fun nativeToolGroups(conversationId: String): NativeToolGroups? {
+        val prefs = localAgent ?: return null
+        if (prefs.getString(Keys.TOOL_LOADING_MODE_CONVERSATION, null) != conversationId) return null
+        val stored = prefs.getStringSet(Keys.NATIVE_GROUPS, null) ?: return null
+        return NativeToolGroups(stored - NATIVE_GROUPS_FROZEN, NATIVE_GROUPS_FROZEN in stored)
+    }
+
+    @Synchronized
+    fun setNativeToolGroups(conversationId: String, groups: Set<String>, frozen: Boolean) {
+        val prefs = localAgent ?: return
+        if (prefs.getString(Keys.TOOL_LOADING_MODE_CONVERSATION, null) != conversationId ||
+            prefs.getString(Keys.TOOL_LOADING_MODE_RECHECK, null) == conversationId
+        ) return
+        prefs.edit().putStringSet(Keys.NATIVE_GROUPS, if (frozen) groups + NATIVE_GROUPS_FROZEN else groups).apply()
+    }
+
+    private const val NATIVE_GROUPS_FROZEN = "frozen"
+
+    private fun normalizeToolLoadingMode(mode: String?): String = when (mode) {
+        Keys.TOOL_LOADING_MODE_GROUP, Keys.TOOL_LOADING_MODE_OFF -> mode
+        else -> Keys.TOOL_LOADING_MODE_SEARCH
     }
 
     /**

@@ -44,13 +44,15 @@ internal fun CompactionModelSettingsScreen(onBack: () -> Unit) {
     val toggle: (Boolean) -> Unit = { enabled ->
         // 首次打开先选择有效模型，避免把缺少引用的 true 写进设置后被归一化关闭。
         if (enabled && (selected.isBlank() || providerId.isBlank())) showPicker = true
-        else state.set("compaction_custom", enabled)
+        else state.set("compaction_custom" to enabled)
     }
     val select: (FeatureModelOption?) -> Unit = { model ->
-        state.set("compaction_custom", false)
-        state.set("compaction_custom_provider_id", model?.providerId.orEmpty())
-        state.set("compaction_custom_model_id", model?.id.orEmpty())
-        state.set("compaction_custom", model != null)
+        state.set(
+            "compaction_custom" to false,
+            "compaction_custom_provider_id" to model?.providerId.orEmpty(),
+            "compaction_custom_model_id" to model?.id.orEmpty(),
+            "compaction_custom" to (model != null),
+        )
         showPicker = false
     }
 
@@ -65,7 +67,7 @@ internal fun CompactionModelSettingsScreen(onBack: () -> Unit) {
                     }
                     CouiPreferenceGroup {
                         CouiSwitchPreference(title = stringResource(R.string.compaction_model_custom),
-                            checked = custom, onCheckedChange = toggle,
+                            checked = custom, onCheckedChange = toggle, enabled = state.loaded && !state.saving,
                             summary = stringResource(R.string.compaction_model_custom_summary))
                         CouiIconDivider()
                         CouiPreference(title = title, summary = summary, enabled = custom, onClick = { showPicker = true })
@@ -82,7 +84,7 @@ internal fun CompactionModelSettingsScreen(onBack: () -> Unit) {
                 }
                 item {
                     EtaPreferenceGroup {
-                        EtaSwitchPreference(stringResource(R.string.compaction_model_custom), custom, toggle,
+                        EtaSwitchPreference(stringResource(R.string.compaction_model_custom), custom, toggle, enabled = state.loaded && !state.saving,
                             summary = stringResource(R.string.compaction_model_custom_summary))
                         EtaPreferenceDivider()
                         EtaArrowPreference(title, summary = summary, enabled = custom, onClick = { showPicker = true })

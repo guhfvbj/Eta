@@ -138,7 +138,7 @@ class AgentLocalToolsPermissionTest {
             enabled.set(false)
             val result = it.execute(AgentModelClient.ToolCall("personal", "search_bills", "{}"))
             assertEquals("DEVICE_SENSITIVE_READ_TOOLS_DISABLED", JSONObject(result.content).getString("code"))
-            assertTrue(result.sensitive)
+
         }
     }
 
@@ -197,7 +197,7 @@ class AgentLocalToolsPermissionTest {
                 beforeToolExecution = { error("Denied remote tools must stop before the execution boundary") }).use { instance ->
                 names.forEach { name ->
                     val result = instance.execute(AgentModelClient.ToolCall("denied-$name", name, "{}"))
-                    assertTrue(result.sensitive)
+
                     assertEquals(expected, JSONObject(result.content).getString("code"))
                 }
             }
@@ -219,7 +219,7 @@ class AgentLocalToolsPermissionTest {
         )
 
         assertEquals("MEMORY_DISABLED", JSONObject(result.content).getString("code"))
-        assertEquals(true, result.sensitive)
+
         tools.close()
     }
 
@@ -229,7 +229,7 @@ class AgentLocalToolsPermissionTest {
         try {
             val result = tools.execute(AgentModelClient.ToolCall("write", "memory_write", "{}"))
             assertEquals("REAL_MEMORY_READ_ONLY", JSONObject(result.content).getString("code"))
-            assertTrue(result.sensitive)
+
         } finally {
             tools.close()
         }
@@ -469,7 +469,7 @@ class AgentLocalToolsPermissionTest {
         val json = JSONObject(result.content)
         assertFalse(json.getBoolean("ok"))
         assertEquals("TOOL_DISABLED", json.getString("code"))
-        assertTrue(result.sensitive)
+
         tools.close()
     }
 

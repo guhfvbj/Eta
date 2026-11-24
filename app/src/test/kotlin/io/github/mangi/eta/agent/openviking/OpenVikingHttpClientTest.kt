@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -50,6 +51,7 @@ class OpenVikingHttpClientTest {
         assertEquals("short", client().contextSearch(ContextSearchRequest("remember" )).injectableText())
         val obj = Json.parseToJsonElement(body).jsonObject
         assertEquals("context", obj.getValue("mode").jsonPrimitive.content)
+        assertEquals("4000", obj.getValue("max_tokens").jsonPrimitive.content)
         assertFalse(obj.containsKey("target_uri"))
         assertFalse(obj.containsKey("read_content"))
         assertEquals("auto", obj.getValue("rewrite").jsonPrimitive.content)
@@ -80,6 +82,22 @@ class OpenVikingHttpClientTest {
         assertEquals(OpenVikingErrorCode.PROTOCOL_ERROR, failure { client().status() }.code)
         handler.set { reply(it, 200, "x".repeat(1024)) }
         assertEquals(OpenVikingErrorCode.PROTOCOL_ERROR, failure { client(cap = 128).status() }.code)
+    }
+
+    @Test fun readTimeoutHasAThirtySecondFloorAndFiveSecondsOfForegroundHeadroom() {
+        val readTimeouts = CopyOnWriteArrayList<Int>()
+        val transport = OkHttpClient.Builder().addNetworkInterceptor { chain ->
+            readTimeouts += chain.readTimeoutMillis()
+            chain.proceed(chain.request())
+        }.build()
+        for (deadline in listOf(20_000L, 25_000L, 25_001L, 45_000L)) {
+            OpenVikingHttpClient(base, "fixture-key", timeoutMs = deadline, transport = transport,
+                allowLoopbackHttpForTests = true).status()
+        }
+        val mutations = OpenVikingHttpClient(base, "fixture-key", timeoutMs = 20_000, mutationTimeoutMs = 60_000,
+            transport = transport, allowLoopbackHttpForTests = true)
+        mutations.createSession(CreateSessionRequest("eta-test"))
+        assertEquals(listOf(30_000, 30_000, 30_001, 50_000, 60_000), readTimeouts)
     }
 
     @Test fun timeoutAndCooperativeCancellationAreDistinct() {
@@ -143,6 +161,36 @@ class OpenVikingHttpClientTest {
         assertFalse(Json.parseToJsonElement(bodies[8]).jsonObject.containsKey("enable_working_memory"))
     }
 
+    @Test fun rangesAgentListingsPatternsAndDuplicateCreateMatch054() {
+        val queries = CopyOnWriteArrayList<String>()
+        val posts = CopyOnWriteArrayList<kotlinx.serialization.json.JsonObject>()
+        handler.set { e ->
+            e.requestURI.rawQuery?.let(queries::add)
+            if (e.requestMethod == "POST") posts += Json.parseToJsonElement(e.requestBody.bufferedReader().readText()).jsonObject
+            when (e.requestURI.path.substringAfterLast('/')) {
+                "sessions" -> reply(e, 409, """{"status":"error","error":{"code":"ALREADY_EXISTS"}}""")
+                "ls" -> reply(e, 200, """{"status":"ok","result":[{"isDir":false,"abstract":"fixture"}],"has_more":true}""")
+                "commit" -> reply(e, 200, """{"status":"ok","result":{"status":"skipped","archived":false,"task_id":null,"reason":"no_messages"}}""")
+                else -> reply(e, 200, """{"status":"ok","result":"fixture"}""")
+            }
+        }
+        val api = client()
+        api.read("viking://~/memories/profile.md", "full", offset = 20, limit = 10, raw = true)
+        val page = api.listPage("viking://~/memories", true, "agent", 512, 25)
+        assertTrue(page.hasMore)
+        assertTrue(page.entries.toString().contains("abstract"))
+        api.grep(GrepRequest("viking://", "Kotlin", true, beforeContext = 2))
+        api.glob(GlobRequest("viking://~/memories", "**/*.md"))
+        api.createSession(CreateSessionRequest("eta-test"))
+        assertFalse(api.commit("eta-test").archived)
+        assertTrue(queries[0].contains("offset=20&limit=10&raw=true"))
+        assertTrue(queries[1].contains("output=agent&recursive=true&abs_limit=512&node_limit=25"))
+        assertEquals("2", posts[0].getValue("before_context").jsonPrimitive.content)
+        assertEquals("**/*.md", posts[1].getValue("pattern").jsonPrimitive.content)
+        assertEquals("0", posts[2].getValue("auto_commit_policy").jsonObject.getValue("pending_token_threshold").jsonPrimitive.content)
+        assertEquals("false", posts[2].getValue("memory_policy").jsonObject.getValue("working_memory").jsonObject.getValue("enabled").jsonPrimitive.content)
+    }
+
     @Test fun cancellationDuringMutationIsAmbiguousAndNeverSafeToBlindlyReplay() {
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
@@ -150,16 +198,16 @@ class OpenVikingHttpClientTest {
         val cancelled = OpenVikingCancellationSource()
         handler.set { e ->
             entered.countDown()
-            release.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            release.await()
             reply(e, 200, """{"status":"ok","result":{}}""")
         }
         try {
             val result = worker.submit<OpenVikingApiException> {
-                failure { client(timeout = 2000, cancellation = cancelled).createSession(CreateSessionRequest("eta-cancelled")) }
+                failure { client(timeout = 30_000, cancellation = cancelled).createSession(CreateSessionRequest("eta-cancelled")) }
             }
-            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(entered.await(15, java.util.concurrent.TimeUnit.SECONDS))
             cancelled.cancel()
-            val error = result.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            val error = result.get(10, java.util.concurrent.TimeUnit.SECONDS)
             assertEquals(OpenVikingErrorCode.CANCELLED, error.code)
             assertTrue(error.mayHaveReachedServer)
         } finally { release.countDown(); worker.shutdownNow() }

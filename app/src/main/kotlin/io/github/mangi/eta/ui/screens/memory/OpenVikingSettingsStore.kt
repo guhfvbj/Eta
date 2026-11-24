@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.openviking.OpenVikingApiException
 import io.github.mangi.eta.agent.openviking.OpenVikingCancellationSource
@@ -15,6 +16,7 @@ import io.github.mangi.eta.agent.openviking.OpenVikingSyncScheduler
 import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.model.OpenVikingSettings
+import io.github.mangi.eta.data.model.OpenVikingLocalStatus
 import io.github.mangi.eta.data.model.OpenVikingValidationException
 import io.github.mangi.eta.data.repository.OpenVikingCredentialState
 import io.github.mangi.eta.data.repository.OpenVikingSecretStore
@@ -23,54 +25,111 @@ import io.github.mangi.eta.data.repository.OpenVikingSettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class OpenVikingSettingsStore(context: Context, private val scope: CoroutineScope) {
+internal class OpenVikingSettingsStore(context: Context, parentScope: CoroutineScope) {
+    private val scope = CoroutineScope(parentScope.coroutineContext + Job(parentScope.coroutineContext[Job]))
     private val context = context.applicationContext
     private val requests = java.util.concurrent.CopyOnWriteArraySet<OpenVikingCancellationSource>()
     var state by mutableStateOf(OpenVikingSettingsUiState())
         private set
 
-    init {
-        scope.launch {
-            SettingsDataStore.settingsFlow().collectLatest { state = state.copy(parentMemoryEnabled = it.memoryEnabled) }
-        }
+    fun start() {
         scope.launch {
             try {
-                OpenVikingSettingsRepository.settingsFlow().collectLatest { saved ->
-                    if (!state.loaded || !state.dirty) {
-                        val credential = withContext(Dispatchers.IO) { OpenVikingSecretStore(this@OpenVikingSettingsStore.context).credential(saved.secretRevision) }
-                        state = state.copy(settings = saved,
-                            apiKey = (credential as? OpenVikingCredentialState.Available)?.apiKey.orEmpty(),
-                            credentialUnavailable = credential is OpenVikingCredentialState.Unavailable,
-                            loaded = true, numericDrafts = numbers(saved))
+                combine(
+                    OpenVikingSettingsRepository.settingsFlow(),
+                    SettingsDataStore.settingsFlow().map { it.memoryEnabled }.distinctUntilChanged(),
+                    snapshotFlow { !state.dirty && !state.busy },
+                ) { saved, parentEnabled, canApply -> Triple(saved, parentEnabled, canApply) }
+                    .collectLatest { (saved, parentEnabled, canApply) ->
+                        if (canApply && (!state.loaded || state.settings != saved)) {
+                            val credential = if (!state.loaded || state.settings.secretRevision != saved.secretRevision) {
+                                withContext(Dispatchers.IO) {
+                                    OpenVikingSecretStore(context).credential(saved.secretRevision)
+                                }
+                            } else {
+                                null
+                            }
+                            // A field can become dirty while the credential read is suspended.
+                            if (!state.dirty && !state.busy) {
+                                state = state.copy(
+                                    settings = saved,
+                                    apiKey = if (credential == null) state.apiKey
+                                        else (credential as? OpenVikingCredentialState.Available)?.apiKey.orEmpty(),
+                                    credentialUnavailable = credential?.let { it is OpenVikingCredentialState.Unavailable }
+                                        ?: state.credentialUnavailable,
+                                    loaded = true,
+                                    numericDrafts = numbers(saved),
+                                    parentMemoryEnabled = parentEnabled,
+                                )
+                            }
+                        }
+                        state = state.copy(parentMemoryEnabled = parentEnabled)
                     }
-                    val connection = runCatching { saved.connectionId() }.getOrNull()
-                    OpenVikingSettingsRepository.statusFlow(this@OpenVikingSettingsStore.context, connection).collectLatest {
-                        state = state.copy(status = it)
-                    }
-                }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
-                state = state.copy(message = this@OpenVikingSettingsStore.context.getString(R.string.openviking_operation_failed), messageIsError = true)
+                success(R.string.openviking_operation_failed, error = true)
             }
+        }
+        scope.launch {
+            OpenVikingSettingsRepository.settingsFlow()
+                .map { saved -> runCatching { saved.connectionId() }.getOrNull() }
+                .catch { failure ->
+                    if (failure is CancellationException) throw failure
+                    success(R.string.openviking_operation_failed, error = true)
+                }
+                .distinctUntilChanged()
+                .collectLatest { connection ->
+                    state = state.copy(status = OpenVikingLocalStatus())
+                    try {
+                        flow {
+                            OpenVikingSettingsRepository.statusFlow(context, connection).collect { emit(it) }
+                        }.flowOn(Dispatchers.IO).collect { state = state.copy(status = it) }
+                    } catch (failure: Exception) {
+                        if (failure is CancellationException) throw failure
+                        success(R.string.openviking_operation_failed, error = true)
+                    }
+                }
         }
     }
 
-    fun edit(settings: OpenVikingSettings) { state = state.copy(settings = settings, dirty = true, message = null) }
-    fun editKey(value: String) { state = state.copy(apiKey = value, keyDirty = true, dirty = true, message = null) }
+    fun edit(transform: (OpenVikingSettings) -> OpenVikingSettings) {
+        if (!state.loaded || state.busy) return
+        state = state.copy(settings = transform(state.settings), dirty = true, message = null)
+    }
+
+    fun editKey(value: String) {
+        if (!state.loaded || state.busy) return
+        state = state.copy(apiKey = value, keyDirty = true, dirty = true, message = null)
+    }
+
     fun editNumber(field: String, value: String) {
+        if (!state.loaded || state.busy) return
         state = state.copy(numericDrafts = state.numericDrafts + (field to value), dirty = true, message = null)
     }
 
     fun setEnabled(enabled: Boolean) {
-        edit(state.settings.copy(enabled = enabled))
-        if (!enabled) {
-            cancelRequests()
-            OpenVikingSyncScheduler.cancel(context)
-            action { OpenVikingSettingsRepository.disable(); success(R.string.openviking_disabled_saved) }
+        if (!state.loaded || state.busy || enabled == state.settings.enabled) return
+        if (enabled) {
+            edit { it.copy(enabled = true) }
+        } else {
+            action {
+                OpenVikingSettingsRepository.disable()
+                withContext(Dispatchers.IO) { OpenVikingSyncScheduler.cancel(context) }
+                state = state.copy(settings = state.settings.copy(enabled = false))
+                success(R.string.openviking_disabled_saved)
+            }
         }
     }
 
@@ -85,12 +144,22 @@ internal class OpenVikingSettingsStore(context: Context, private val scope: Coro
         ).normalized().also { it.validate(requireCredential = false) }
     }
 
+    fun setSoulPromptEnabled(enabled: Boolean) = edit { it.copy(soulPromptEnabled = enabled) }
+
     fun save() = action {
         val draft = validatedDraft()
         val saved = OpenVikingSettingsRepository.save(context, draft, if (state.keyDirty) state.apiKey else null)
-        OpenVikingSyncScheduler.cancel(context)
-        OpenVikingSyncScheduler.request(context)
-        state = state.copy(settings = saved, dirty = false, keyDirty = false, numericDrafts = numbers(saved), credentialUnavailable = false)
+        val credential = withContext(Dispatchers.IO) {
+            OpenVikingSecretStore(context).credential(saved.secretRevision).also {
+                OpenVikingSyncScheduler.cancel(context)
+                OpenVikingSyncScheduler.request(context)
+            }
+        }
+        state = state.copy(
+            settings = saved, dirty = false, keyDirty = false, numericDrafts = numbers(saved),
+            apiKey = (credential as? OpenVikingCredentialState.Available)?.apiKey.orEmpty(),
+            credentialUnavailable = credential is OpenVikingCredentialState.Unavailable,
+        )
         success(R.string.openviking_saved)
     }
 
@@ -110,10 +179,10 @@ internal class OpenVikingSettingsStore(context: Context, private val scope: Coro
         saved.validate()
         val credential = withContext(Dispatchers.IO) { OpenVikingSecretStore(context).credential(saved.secretRevision) }
         val key = (credential as? OpenVikingCredentialState.Available)?.apiKey ?: throw OpenVikingSecretsUnavailable()
-        val coordinator = OpenVikingSyncCoordinator(OpenVikingOutboxRepository(EtaDatabase.get(context), OpenVikingSecretStore(context)))
+        val coordinator = withContext(Dispatchers.IO) { syncCoordinator() }
         coordinator.resumeAfterConfigurationCheck(checkNotNull(saved.connectionId()))
         val outcome = withClient(saved, key) { coordinator.sync(saved, it, force = true) }
-        OpenVikingSyncScheduler.request(context)
+        withContext(Dispatchers.IO) { OpenVikingSyncScheduler.request(context) }
         success(when (outcome) {
             OpenVikingSyncOutcome.UNCERTAIN -> R.string.openviking_uncertain_help
             OpenVikingSyncOutcome.BUSY, OpenVikingSyncOutcome.WAITING -> R.string.openviking_sync_waiting
@@ -128,7 +197,7 @@ internal class OpenVikingSettingsStore(context: Context, private val scope: Coro
             val saved = OpenVikingSettingsRepository.settings()
             val credential = withContext(Dispatchers.IO) { OpenVikingSecretStore(context).credential(saved.secretRevision) }
             if (credential is OpenVikingCredentialState.Available) {
-                val coordinator = OpenVikingSyncCoordinator(OpenVikingOutboxRepository(EtaDatabase.get(context), OpenVikingSecretStore(context)))
+                val coordinator = withContext(Dispatchers.IO) { syncCoordinator() }
                 withClient(saved, credential.apiKey) { coordinator.sync(saved, it, pollOnly = true) }
             }
         }
@@ -137,7 +206,7 @@ internal class OpenVikingSettingsStore(context: Context, private val scope: Coro
 
     fun clearKey() = action {
         cancelRequests()
-        OpenVikingSyncScheduler.cancel(context)
+        withContext(Dispatchers.IO) { OpenVikingSyncScheduler.cancel(context) }
         OpenVikingSettingsRepository.clearKey(context)
         val saved = OpenVikingSettingsRepository.settings()
         state = state.copy(apiKey = "", keyDirty = false, dirty = false, credentialUnavailable = false,
@@ -147,7 +216,7 @@ internal class OpenVikingSettingsStore(context: Context, private val scope: Coro
 
     fun clearLocalCache() = action {
         cancelRequests()
-        OpenVikingSyncScheduler.cancel(context)
+        withContext(Dispatchers.IO) { OpenVikingSyncScheduler.cancel(context) }
         OpenVikingSettingsRepository.clearLocalState(context)
         val saved = OpenVikingSettingsRepository.settings()
         val credential = withContext(Dispatchers.IO) { OpenVikingSecretStore(context).credential(saved.secretRevision) }
@@ -198,8 +267,16 @@ internal class OpenVikingSettingsStore(context: Context, private val scope: Coro
         state = state.copy(message = context.getString(resource), messageIsError = error)
     }
 
-    fun cancelRequests() { requests.forEach { it.cancel() } }
-    fun close() { cancelRequests(); state = state.copy(apiKey = "") }
+    private fun syncCoordinator() =
+        OpenVikingSyncCoordinator(OpenVikingOutboxRepository(EtaDatabase.get(context), OpenVikingSecretStore(context)))
+
+    private fun cancelRequests() { requests.forEach { it.cancel() } }
+
+    fun close() {
+        scope.cancel()
+        cancelRequests()
+        state = OpenVikingSettingsUiState()
+    }
 
     companion object {
         private fun numbers(s: OpenVikingSettings): Map<String, String> = mapOf(

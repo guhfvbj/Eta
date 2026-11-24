@@ -8,31 +8,41 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.AbstractComposeView
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import io.github.mangi.eta.EtaApp
+import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
 import io.github.mangi.eta.agent.overlay.AgentOverlayPhase
 import io.github.mangi.eta.agent.overlay.AgentOverlayState
 import io.github.mangi.eta.agent.overlay.AgentOverlayStatus
 import io.github.mangi.eta.agent.overlay.AgentResultCard
+import io.github.mangi.eta.data.datastore.SettingsDataStore
+import io.github.mangi.eta.data.model.OpenVikingSettings
 import io.github.mangi.eta.data.model.AppearanceSettings
 import io.github.mangi.eta.data.model.AppearanceUiStyle
 import io.github.mangi.eta.ui.AppearanceSettingsScreen
+import io.github.mangi.eta.ui.components.coui.CouiSwitchPreference
 import io.github.mangi.eta.ui.SettingsScreen
 import io.github.mangi.eta.ui.model.AgentMemoryUiState
 import io.github.mangi.eta.ui.model.AgentSkillsUiState
@@ -55,6 +65,8 @@ import io.github.mangi.eta.ui.screens.enhance.SystemEnhanceScreen
 import io.github.mangi.eta.ui.screens.mcp.McpServersScreen
 import io.github.mangi.eta.ui.screens.models.CompactionModelSettingsScreen
 import io.github.mangi.eta.ui.screens.memory.AgentMemoryScreen
+import io.github.mangi.eta.ui.screens.memory.OpenVikingSettingsPage
+import io.github.mangi.eta.ui.screens.memory.OpenVikingSettingsStore
 import io.github.mangi.eta.ui.screens.permissions.PermissionHealthScreen
 import io.github.mangi.eta.ui.screens.settings.AssistantOverlaySettingsScreen
 import io.github.mangi.eta.ui.screens.settings.ConversationTitleSettingsScreen
@@ -71,9 +83,14 @@ import io.github.mangi.eta.ui.voice.SpeechRecognitionScreen
 import io.github.mangi.eta.ui.voice.SpeechSettingsScreen
 import io.github.mangi.eta.ui.voice.SpeechSynthesisScreen
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,6 +99,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = EtaApp::class, sdk = [36])
@@ -317,12 +335,188 @@ class UiStyleThemeAndScreensTest {
         }
     }
 
-    private fun measureAndLayoutActivity(activity: ComponentActivity) {
+    @Test
+    fun openVikingShowsLoadingThenLaysOutSavedEnabledFormAcrossStyles() {
+        val original = runBlocking { SettingsDataStore.openVikingSettings() }
+        runBlocking { SettingsDataStore.setOpenVikingSettings(OpenVikingSettings(enabled = true)) }
+        try {
+            for (style in AppearanceUiStyle.entries) {
+                val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+                val activity = controller.get()
+                val looper = shadowOf(Looper.getMainLooper())
+                val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+                val store = OpenVikingSettingsStore(activity, scope)
+                val composition = FrameDrivenComposition(activity)
+                try {
+                    composition.setContent {
+                        AgentAppTheme(appearance = AppearanceSettings(uiStyle = style), applyInterfaceScale = false) {
+                            OpenVikingSettingsPage(store, onBack = {})
+                        }
+                    }
+                    looper.idle()
+                    measureAndLayoutActivity(activity)
+                    looper.idle()
+                    assertTrue(nodesWithText(activity, R.string.openviking_loading).isNotEmpty())
+                    assertFalse(collectSemanticsNodes(activity.window.decorView).any {
+                        it.config.contains(SemanticsProperties.ToggleableState)
+                    })
+
+                    store.start()
+                    val deadline = System.nanoTime() + 5_000_000_000L
+                    while (!store.state.loaded && System.nanoTime() < deadline) {
+                        looper.idle()
+                        if (!store.state.loaded) Thread.sleep(5)
+                    }
+                    assertTrue("OpenViking settings failed to load for $style", store.state.loaded)
+                    assertTrue("Saved settings should be enabled for $style", store.state.settings.enabled)
+                    composition.advanceUntil("OpenViking $style") {
+                        nodesWithText(activity, R.string.openviking_enabled).isNotEmpty()
+                    }
+                    val toggles = collectSemanticsNodes(activity.window.decorView)
+                        .mapNotNull { it.config.getOrNull(SemanticsProperties.ToggleableState) }
+                    assertTrue("Saved OpenViking switch should be on for $style, found $toggles", ToggleableState.On in toggles)
+                    val notice = nodesWithText(activity, R.string.openviking_capability_notice).firstOrNull()
+                    assertTrue("Enabled form missing on the first content frame for $style", notice != null)
+                    val noticeBounds = checkNotNull(notice).boundsInRoot
+                    assertTrue("Enabled form should be visible on its first layout for $style", noticeBounds.height > 0f)
+                    assertTrue(nodesWithText(activity, R.string.openviking_loading).isEmpty())
+                    assertTrue(nodesWithText(activity, R.string.openviking_deadline).isEmpty())
+
+                    composition.advanceFrames(30)
+                    assertEquals(noticeBounds, nodesWithText(activity, R.string.openviking_capability_notice).first().boundsInRoot)
+                } finally {
+                    composition.close()
+                    store.close()
+                    scope.cancel()
+                    controller.pause().stop().destroy()
+                }
+            }
+        } finally {
+            runBlocking { SettingsDataStore.setOpenVikingSettings(original) }
+        }
+    }
+
+    @Test
+    fun rejectedCouiSwitchKeepsItsLastAcceptedValue() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val activity = controller.get()
+        val looper = shadowOf(Looper.getMainLooper())
+        val composition = FrameDrivenComposition(activity)
+        val requests = mutableListOf<Boolean>()
+        var accepted by mutableStateOf(false)
+        try {
+            composition.setContent {
+                AgentAppTheme(appearance = AppearanceSettings(uiStyle = AppearanceUiStyle.COUI), applyInterfaceScale = false) {
+                    CouiSwitchPreference(title = "Controlled switch", checked = accepted, onCheckedChange = { requests += it })
+                }
+            }
+            looper.idle()
+            measureAndLayoutActivity(activity)
+            looper.idle()
+
+            fun row() = collectSemanticsNodes(activity.window.decorView).first {
+                it.config.contains(SemanticsActions.OnClick) && it.config.contains(SemanticsProperties.ToggleableState)
+            }
+
+            row().config[SemanticsActions.OnClick].action?.invoke()
+            composition.advanceFrames(4)
+            assertEquals(listOf(true), requests)
+            assertEquals(ToggleableState.Off, row().config[SemanticsProperties.ToggleableState])
+
+            accepted = true
+            composition.advanceUntil { row().config[SemanticsProperties.ToggleableState] == ToggleableState.On }
+            assertEquals(ToggleableState.On, row().config[SemanticsProperties.ToggleableState])
+        } finally {
+            composition.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun settingsDoesNotComposeOffscreenGroupsInEitherStyle() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val activity = controller.get()
+        val looper = shadowOf(Looper.getMainLooper())
+        var style by mutableStateOf(AppearanceUiStyle.COUI)
+        try {
+            activity.setContent {
+                AgentAppTheme(appearance = AppearanceSettings(uiStyle = style), applyInterfaceScale = false) {
+                    SettingsScreen(context = activity, onNavigate = {}, onBack = {})
+                }
+            }
+            for (activeStyle in AppearanceUiStyle.entries) {
+                style = activeStyle
+                looper.idleFor(Duration.ofMillis(32))
+                measureAndLayoutActivity(activity, height = 600)
+                looper.idle()
+                val nodes = collectSemanticsNodes(activity.window.decorView)
+                assertTrue(nodes.any { it.config.contains(SemanticsActions.ScrollToIndex) })
+                assertTrue(nodesWithText(activity, R.string.ui_about_github_star_title).isEmpty())
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private inner class FrameDrivenComposition(private val activity: ComponentActivity) {
+        private val clock = BroadcastFrameClock()
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + clock)
+        private val recomposer = Recomposer(scope.coroutineContext)
+        private val looper = shadowOf(Looper.getMainLooper())
+        private val composeView = ComposeView(activity)
+        private var frameTime = 0L
+
+        fun setContent(content: @Composable () -> Unit) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+            activity.setContentView(composeView.apply {
+                setParentCompositionContext(recomposer)
+                setContent(content)
+            })
+        }
+
+        fun advanceUntil(description: String = "Compose content", ready: () -> Boolean) {
+            repeat(10) {
+                advanceFrames(1)
+                if (ready()) return
+            }
+            val nodes = collectSemanticsNodes(activity.window.decorView)
+            val labels = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }
+            assertTrue("Expected $description within ten frames, found $labels", ready())
+        }
+
+        fun advanceFrames(count: Int) {
+            repeat(count) {
+                Snapshot.sendApplyNotifications()
+                looper.idle()
+                frameTime += 16_666_667L
+                clock.sendFrame(frameTime)
+                looper.idle()
+                measureAndLayoutActivity(activity)
+                // Match the Compose test rule's layout pass when Robolectric skips a window traversal.
+                val owner = composeView.getChildAt(0)
+                owner.javaClass.getMethod("measureAndLayoutForTest").invoke(owner)
+            }
+        }
+
+        fun close() {
+            recomposer.cancel()
+            scope.cancel()
+        }
+    }
+
+    private fun nodesWithText(activity: ComponentActivity, resource: Int): List<SemanticsNode> {
+        val expected = activity.getString(resource)
+        return collectSemanticsNodes(activity.window.decorView).filter {
+            it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == expected } == true
+        }
+    }
+
+    private fun measureAndLayoutActivity(activity: ComponentActivity, height: Int = 2400) {
         val decor = activity.window.decorView
         val widthSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
-        val heightSpec = View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
         decor.measure(widthSpec, heightSpec)
-        decor.layout(0, 0, 1080, 2400)
+        decor.layout(0, 0, 1080, height)
     }
 
     private fun collectSemanticsNodes(root: View): List<SemanticsNode> {

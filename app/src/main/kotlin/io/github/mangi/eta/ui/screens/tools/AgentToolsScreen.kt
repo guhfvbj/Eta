@@ -1,6 +1,5 @@
 package io.github.mangi.eta.ui.screens.tools
 
-import android.content.SharedPreferences
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -20,10 +19,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +48,8 @@ import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.model.AppearanceUiStyle
 import io.github.mangi.eta.ui.app.LocalUiStyle
 import io.github.mangi.eta.ui.app.rememberDeviceCapabilities
+import io.github.mangi.eta.ui.app.rememberLocalAgentSetting
+import io.github.mangi.eta.ui.showSettingsWriteFailure
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupItem
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiChipTabs
@@ -59,6 +60,11 @@ import io.github.mangi.eta.ui.model.AgentToolsAction
 import io.github.mangi.eta.ui.model.AgentToolsUiState
 import io.github.mangi.eta.ui.model.ToolGroupUi
 import io.github.mangi.eta.ui.model.projectToolGroups
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.TabRow
@@ -75,51 +81,24 @@ fun AgentToolsScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    remember(context.applicationContext) {
-        Prefs.initLocal(context)
-        true
-    }
-    val localPrefs = remember { Prefs.localAgentPreferences() }
-    var disabledTools by remember { mutableStateOf(Prefs.disabledTools(localPrefs)) }
-    DisposableEffect(localPrefs) {
-        val target = localPrefs ?: return@DisposableEffect onDispose {}
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { changed, key ->
-            if (key == Prefs.Keys.AGENT_DISABLED_TOOLS_JSON) {
-                disabledTools = Prefs.disabledTools(changed)
-            }
-        }
-        target.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { target.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    val setToolEnabled: (String, Boolean) -> Unit = { toolId, enabled ->
-        val canonical = Prefs.canonicalToolSwitchId(toolId)
-        val next = disabledTools.toMutableSet().apply {
-            if (enabled) {
-                remove(toolId)
-                remove(canonical)
-            } else {
-                add(canonical)
-            }
-        }
-        disabledTools = next
-        Prefs.setToolEnabled(toolId, enabled, EtaApp.serviceInstance)
-    }
-
+    val scope = rememberCoroutineScope()
+    val storedTools by rememberLocalAgentSetting(Prefs.Keys.AGENT_DISABLED_TOOLS_JSON, Prefs::disabledTools)
+    val disabledTools = storedTools.orEmpty()
+    val writeMutex = remember { Mutex() }
     val setGroupEnabled: (Collection<String>, Boolean) -> Unit = { toolIds, enabled ->
-        val next = disabledTools.toMutableSet().apply {
-            toolIds.forEach { id ->
-                val canonical = Prefs.canonicalToolSwitchId(id)
-                if (enabled) {
-                    remove(id)
-                    remove(canonical)
-                } else {
-                    add(canonical)
+        if (storedTools != null) {
+            scope.launch {
+                val saved = writeMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        Prefs.setToolsEnabled(toolIds, enabled, EtaApp.serviceInstance)
+                    }
                 }
+                if (!saved) showSettingsWriteFailure(context)
             }
         }
-        disabledTools = next
-        Prefs.setToolsEnabled(toolIds, enabled, EtaApp.serviceInstance)
+    }
+    val setToolEnabled: (String, Boolean) -> Unit = { toolId, enabled ->
+        setGroupEnabled(listOf(toolId), enabled)
     }
 
     val capabilities = rememberDeviceCapabilities()
@@ -127,12 +106,11 @@ fun AgentToolsScreen(
     var selectedGroupId by rememberSaveable { mutableStateOf(ALL_GROUP_FILTER) }
     val currentListState = rememberLazyListState()
     val allListState = rememberLazyListState()
-    val visibleGroups = projectToolGroups(
-        state.groups,
-        showAll,
-        capabilities.root.isGranted,
-        capabilities.tools.colorOs,
-    )
+    val rootGranted = capabilities.root.isGranted
+    val colorOs = capabilities.tools.colorOs
+    val visibleGroups = remember(state.groups, showAll, rootGranted, colorOs) {
+        projectToolGroups(state.groups, showAll, rootGranted, colorOs)
+    }
     val activeFilterId = if (selectedGroupId == ALL_GROUP_FILTER || visibleGroups.any { it.id == selectedGroupId }) {
         selectedGroupId
     } else {

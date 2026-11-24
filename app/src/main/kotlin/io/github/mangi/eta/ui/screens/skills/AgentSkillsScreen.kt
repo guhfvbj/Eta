@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,13 +18,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text as CouiText
 import io.github.mangi.eta.R
 import io.github.mangi.eta.data.model.AppearanceUiStyle
 import io.github.mangi.eta.ui.app.LocalUiStyle
+import io.github.mangi.eta.ui.components.EtaPreferenceGroupItem
 import io.github.mangi.eta.ui.components.ListEmptyState
 import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
@@ -30,9 +32,9 @@ import io.github.mangi.eta.ui.components.coui.CouiButton
 import io.github.mangi.eta.ui.components.coui.CouiButtonRole
 import io.github.mangi.eta.ui.components.coui.CouiConfirmDialog
 import io.github.mangi.eta.ui.components.coui.CouiNoticeDialog
-import io.github.mangi.eta.ui.components.coui.CouiPageBottomSpacer
 import io.github.mangi.eta.ui.components.coui.CouiPreference
-import io.github.mangi.eta.ui.components.coui.CouiScaffoldPage
+import io.github.mangi.eta.ui.components.coui.CouiSectionTitle
+import io.github.mangi.eta.ui.components.coui.CouiLazyScaffoldPage
 import io.github.mangi.eta.ui.model.AgentSkillsAction
 import io.github.mangi.eta.ui.model.AgentSkillsUiState
 import io.github.mangi.eta.ui.model.SkillItemUi
@@ -69,114 +71,85 @@ fun AgentSkillsScreen(
         )
     }
 
-    val installed = state.skills.filter { it.installed }
-    val builtinInstalled = installed.filter { it.source == "builtin" }
-    val userInstalled = installed.filter { it.canDeleteUserSkill }
-    val removed = state.skills.filter { !it.installed }
+    val builtinInstalled = remember(state.skills) { state.skills.filter { it.installed && it.source == "builtin" } }
+    val userInstalled = remember(state.skills) { state.skills.filter { it.installed && it.canDeleteUserSkill } }
+    val removed = remember(state.skills) { state.skills.filter { !it.installed } }
 
     when (LocalUiStyle.current) {
         AppearanceUiStyle.COUI -> {
-            CouiScaffoldPage(
+            CouiLazyScaffoldPage(
                 title = stringResource(R.string.route_skills),
                 onBack = { onAction(AgentSkillsAction.NavigateBack) },
                 modifier = modifier,
             ) {
-                Group(title = stringResource(R.string.ui_install_087db6)) {
-                    CouiPreference(
-                        title = if (state.isImporting) stringResource(R.string.skills_checking_package) else stringResource(R.string.skills_import_zip),
-                        summary = if (state.isImporting) {
-                            stringResource(R.string.skills_installing_package)
-                        } else {
-                            stringResource(R.string.skills_choose_package)
-                        },
-                        trailing = if (state.isImporting) {
-                            { InfiniteProgressIndicator(size = 20.dp) }
-                        } else {
-                            null
-                        },
-                        enabled = !operationPending,
-                        onClick = openZipPicker,
-                    )
-                }
-
-                if (builtinInstalled.isNotEmpty()) {
-                    Group(title = stringResource(R.string.ui_built_in_skills_1ceedf)) {
-                        builtinInstalled.forEachIndexed { index, skill ->
-                            SkillSwitchRow(
-                                skill = skill,
-                                enabled = !operationPending,
-                                onToggle = { enabled ->
-                                    onAction(AgentSkillsAction.ToggleSkill(skill.id, enabled))
-                                },
-                            )
-                            if (index < builtinInstalled.lastIndex) {
-                                Divider()
-                            }
-                        }
+                item(key = "zip-import") {
+                    Group(title = stringResource(R.string.ui_install_087db6)) {
+                        CouiPreference(
+                            title = if (state.isImporting) stringResource(R.string.skills_checking_package) else stringResource(R.string.skills_import_zip),
+                            summary = if (state.isImporting) {
+                                stringResource(R.string.skills_installing_package)
+                            } else {
+                                stringResource(R.string.skills_choose_package)
+                            },
+                            trailing = if (state.isImporting) {
+                                { InfiniteProgressIndicator(size = 20.dp) }
+                            } else {
+                                null
+                            },
+                            enabled = !operationPending,
+                            onClick = openZipPicker,
+                        )
                     }
                 }
 
-                if (userInstalled.isNotEmpty()) {
-                    Group(title = stringResource(R.string.ui_user_skills_748e7f)) {
-                        userInstalled.forEachIndexed { index, skill ->
-                            SkillSwitchRow(
-                                skill = skill,
-                                enabled = !operationPending,
-                                onToggle = { enabled ->
-                                    onAction(AgentSkillsAction.ToggleSkill(skill.id, enabled))
-                                },
-                                onDelete = { deleteTarget = skill },
-                            )
-                            if (index < userInstalled.lastIndex) {
-                                Divider()
-                            }
-                        }
-                    }
+                skillItems(builtinInstalled, "builtin", R.string.ui_built_in_skills_1ceedf) { skill ->
+                    SkillSwitchRow(skill, enabled = !operationPending, onToggle = {
+                        onAction(AgentSkillsAction.ToggleSkill(skill.id, it))
+                    })
                 }
-
-                if (removed.isNotEmpty()) {
-                    Group(title = stringResource(R.string.ui_removed_4e5c49)) {
-                        removed.forEachIndexed { index, skill ->
-                            CouiPreference(
-                                title = skill.name,
-                                summary = stringResource(R.string.ui_click_to_reinstall_dc60de),
-                                enabled = !operationPending,
-                                onClick = {
-                                    onAction(AgentSkillsAction.ReinstallBuiltin(skill.id))
-                                },
-                            )
-                            if (index < removed.lastIndex) {
-                                Divider()
-                            }
-                        }
+                skillItems(userInstalled, "user", R.string.ui_user_skills_748e7f) { skill ->
+                    SkillSwitchRow(skill, enabled = !operationPending, onToggle = {
+                        onAction(AgentSkillsAction.ToggleSkill(skill.id, it))
+                    }, onDelete = { deleteTarget = skill })
+                }
+                skillItems(removed, "removed", R.string.ui_removed_4e5c49) { skill ->
+                    val summary = stringResource(R.string.ui_click_to_reinstall_dc60de)
+                    val reinstall = { onAction(AgentSkillsAction.ReinstallBuiltin(skill.id)) }
+                    if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                        CouiPreference(title = skill.name, summary = summary, enabled = !operationPending, onClick = reinstall)
+                    } else {
+                        BasicComponent(title = skill.name, summary = summary, enabled = !operationPending, onClick = reinstall)
                     }
                 }
 
                 if (state.skills.isEmpty() && state.isLoading) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        InfiniteProgressIndicator(size = 24.dp)
+                    item(key = "loading") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            InfiniteProgressIndicator(size = 24.dp)
+                        }
                     }
                 }
                 if (state.skills.isEmpty() && !state.isLoading) {
-                    ListEmptyState(
-                        title = stringResource(R.string.ui_no_skills_installed_yet_4e960f),
-                        summary = stringResource(R.string.skills_choose_package),
-                        icon = Icons.Rounded.FolderZip,
-                        action = {
-                            CouiButton(
-                                text = stringResource(R.string.skills_import_zip),
-                                enabled = !operationPending,
-                                role = CouiButtonRole.Primary,
-                                onClick = openZipPicker,
-                            )
-                        },
-                    )
+                    item(key = "empty") {
+                        ListEmptyState(
+                            title = stringResource(R.string.ui_no_skills_installed_yet_4e960f),
+                            summary = stringResource(R.string.skills_choose_package),
+                            icon = Icons.Rounded.FolderZip,
+                            action = {
+                                CouiButton(
+                                    text = stringResource(R.string.skills_import_zip),
+                                    enabled = !operationPending,
+                                    role = CouiButtonRole.Primary,
+                                    onClick = openZipPicker,
+                                )
+                            },
+                        )
+                    }
                 }
 
-                CouiPageBottomSpacer()
             }
         }
 
@@ -211,68 +184,23 @@ fun AgentSkillsScreen(
                     }
                 }
 
-                if (builtinInstalled.isNotEmpty()) {
-                    item(key = "builtin") {
-                        SmallTitle(stringResource(R.string.ui_built_in_skills_1ceedf))
-                        Card(
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 12.dp),
-                        ) {
-                            builtinInstalled.forEach { skill ->
-                                SkillSwitchRow(
-                                    skill = skill,
-                                    enabled = !operationPending,
-                                    onToggle = { enabled ->
-                                        onAction(AgentSkillsAction.ToggleSkill(skill.id, enabled))
-                                    },
-                                )
-                            }
-                        }
-                    }
+                skillItems(builtinInstalled, "builtin", R.string.ui_built_in_skills_1ceedf) { skill ->
+                    SkillSwitchRow(skill, enabled = !operationPending, onToggle = {
+                        onAction(AgentSkillsAction.ToggleSkill(skill.id, it))
+                    })
                 }
-
-                if (userInstalled.isNotEmpty()) {
-                    item(key = "user") {
-                        SmallTitle(stringResource(R.string.ui_user_skills_748e7f))
-                        Card(
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 12.dp),
-                        ) {
-                            userInstalled.forEach { skill ->
-                                SkillSwitchRow(
-                                    skill = skill,
-                                    enabled = !operationPending,
-                                    onToggle = { enabled ->
-                                        onAction(AgentSkillsAction.ToggleSkill(skill.id, enabled))
-                                    },
-                                    onDelete = { deleteTarget = skill },
-                                )
-                            }
-                        }
-                    }
+                skillItems(userInstalled, "user", R.string.ui_user_skills_748e7f) { skill ->
+                    SkillSwitchRow(skill, enabled = !operationPending, onToggle = {
+                        onAction(AgentSkillsAction.ToggleSkill(skill.id, it))
+                    }, onDelete = { deleteTarget = skill })
                 }
-
-                if (removed.isNotEmpty()) {
-                    item(key = "removed") {
-                        SmallTitle(stringResource(R.string.ui_removed_4e5c49))
-                        Card(
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 12.dp),
-                        ) {
-                            removed.forEach { skill ->
-                                BasicComponent(
-                                    title = skill.name,
-                                    summary = stringResource(R.string.ui_click_to_reinstall_dc60de),
-                                    enabled = !operationPending,
-                                    onClick = {
-                                        onAction(AgentSkillsAction.ReinstallBuiltin(skill.id))
-                                    },
-                                )
-                            }
-                        }
+                skillItems(removed, "removed", R.string.ui_removed_4e5c49) { skill ->
+                    val summary = stringResource(R.string.ui_click_to_reinstall_dc60de)
+                    val reinstall = { onAction(AgentSkillsAction.ReinstallBuiltin(skill.id)) }
+                    if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                        CouiPreference(title = skill.name, summary = summary, enabled = !operationPending, onClick = reinstall)
+                    } else {
+                        BasicComponent(title = skill.name, summary = summary, enabled = !operationPending, onClick = reinstall)
                     }
                 }
 
@@ -404,6 +332,24 @@ fun AgentSkillsScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+private fun LazyListScope.skillItems(
+    skills: List<SkillItemUi>,
+    section: String,
+    title: Int,
+    row: @Composable (SkillItemUi) -> Unit,
+) {
+    if (skills.isEmpty()) return
+    item(key = section) {
+        val label = stringResource(title)
+        if (LocalUiStyle.current == AppearanceUiStyle.COUI) CouiSectionTitle(label) else SmallTitle(label)
+    }
+    itemsIndexed(skills, key = { _, skill -> "$section-${skill.id}" }, contentType = { _, _ -> section }) { index, skill ->
+        EtaPreferenceGroupItem(isFirst = index == 0, isLast = index == skills.lastIndex) {
+            row(skill)
         }
     }
 }

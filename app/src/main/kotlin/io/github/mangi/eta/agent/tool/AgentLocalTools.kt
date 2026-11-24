@@ -16,13 +16,13 @@ import io.github.mangi.eta.agent.device.DeviceControlUnavailableException
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.device.RootShellDeviceController
 import io.github.mangi.eta.agent.device.BoundedRootCommandExecutor
+import io.github.mangi.eta.agent.model.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.AgentModelClient
 import io.github.mangi.eta.agent.model.AgentHttpClient
 import io.github.mangi.eta.agent.device.LocalNetworkPermission
 import io.github.mangi.eta.agent.web.AgentWebTools
 import io.github.mangi.eta.agent.web.WebHttpTransport
 import io.github.mangi.eta.agent.model.AgentScreenObservationContract
-import io.github.mangi.eta.agent.model.AgentSensitiveToolPolicy
 import io.github.mangi.eta.agent.model.AgentTerminalToolCatalog
 import io.github.mangi.eta.agent.model.AgentFileToolCatalog
 import io.github.mangi.eta.agent.overlay.AgentHapticFeedback
@@ -47,10 +47,9 @@ import io.github.mangi.eta.agent.skill.GitHubSkillInspection
 import io.github.mangi.eta.agent.skill.GitHubSkillRepository
 import io.github.mangi.eta.agent.skill.GitHubSkillSourceException
 import io.github.mangi.eta.agent.skill.PublicGitHubSkillSource
-import io.github.mangi.eta.agent.terminal.TerminalExecutionContext
+import io.github.mangi.eta.agent.terminal.TerminalRuntime
 import io.github.mangi.eta.agent.terminal.JobOrigin
 import io.github.mangi.eta.agent.terminal.DetachedTaskSupervisor
-import io.github.mangi.eta.agent.terminal.LinuxEnvironmentPaths
 import io.github.mangi.eta.agent.terminal.terminalEnvironment
 import io.github.mangi.eta.agent.terminal.RootShellTerminalController
 import io.github.mangi.eta.agent.terminal.SharedFolderMounts
@@ -61,7 +60,6 @@ import io.github.mangi.eta.data.repository.AgentMemoryException
 import io.github.mangi.eta.data.repository.AgentMemoryMutation
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
 import io.github.mangi.eta.data.repository.AgentMemoryWriteResult
-import io.github.mangi.eta.data.repository.LinuxEnvironmentSettingsRepository
 import io.github.mangi.eta.data.repository.WebToolsSettingsRepository
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -95,6 +93,7 @@ internal class AgentLocalTools(
     },
     private val memoryWritable: Boolean = true,
     private val openVikingAllowed: Boolean = true,
+    private val recipesViaCall: Boolean = false,
     private val screenshotExcludedPackages: () -> Set<String> = { emptySet() },
     private val screenObservationProvider: (
         (AgentScreenObservationContract.Options) -> RootShellDeviceController.Observation
@@ -129,6 +128,34 @@ internal class AgentLocalTools(
     private val browserSessionRef = lazy { browserSession ?: AgentBrowserSession() }
     private val deviceController = RootShellDeviceController(logger, screenshotExcludedPackages, rootAvailable)
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
+    private val recipeStore by lazy { AgentToolRecipeStore.get(context) }
+    private val selfAuthorTools by lazy { AgentSelfAuthorTools(recipeStore, rootAvailable, recipesViaCall) }
+    private val recipeExecutor by lazy {
+        AgentToolRecipeExecutor(context, rootCommandExecutor, recipeStore, rootAvailable, ::recipeStepAllowed)
+    }
+
+    fun recipeSchemas(rootAvailable: Boolean): JSONArray =
+        JSONArray(recipeStore.schemas(rootAvailable))
+
+    private fun recipeStepAllowed(step: ToolRecipeStep): Boolean = when (step) {
+        is ToolRecipeStep.HttpRequest -> browserToolsEnabled()
+        is ToolRecipeStep.RootShell, is ToolRecipeStep.FileRead, is ToolRecipeStep.FileWrite -> terminalToolsEnabled()
+        is ToolRecipeStep.SettingsRead, is ToolRecipeStep.ContentQuery -> deviceSensitiveReadToolsEnabled()
+        is ToolRecipeStep.SettingsWrite -> deviceSensitiveActionToolsEnabled()
+        is ToolRecipeStep.Compose, is ToolRecipeStep.Literal -> true
+    }
+
+    private fun executeRecipe(toolName: String, args: JSONObject): AgentModelClient.ToolResult {
+        val name = toolName.removePrefix(ToolRecipeConstants.TOOL_PREFIX)
+        val recipe = recipeStore.find(name)
+            ?: return textResult(errorResult("RECIPE_NOT_FOUND", "配方「$name」已被删除"))
+        if (!recipe.enabled) return textResult(errorResult("RECIPE_DISABLED", "配方「$name」已停用"))
+        if (!rootAvailable() && name in recipeStore.rootDependentRecipes(recipeStore.all())) {
+            return textResult(errorResult("ROOT_REQUIRED", "该配方需要 Root 授权，本次未执行"))
+        }
+        return AgentModelClient.ToolResult(recipeExecutor.execute(recipe, args))
+    }
+
     private val structuredDeviceTools = AgentStructuredDeviceTools(
         context = context,
         logger = logger,
@@ -143,19 +170,13 @@ internal class AgentLocalTools(
         runtimeConfig = { runBlocking { WebToolsSettingsRepository.resolveRuntimeConfig(context) } },
     )
     private val runSharedMounts by lazy { SharedFolderMounts.current() }
-    val terminalExecutionContext = LinuxEnvironmentSettingsRepository.current(context).terminalEnvironment.let { environment ->
-        TerminalExecutionContext(
-            linuxEnvironment = environment,
-            linuxRootfsPath = LinuxEnvironmentPaths.rootfsDir(context, checkNotNull(environment.linuxDistribution)).absolutePath,
-            sharedMounts = runSharedMounts,
-        )
-    }
+    val terminalExecutionContext = TerminalRuntime.executionContext(context, runSharedMounts)
     private val terminalController = RootShellTerminalController(
         logger = logger,
         rootAvailable = rootAvailable,
         executionContext = terminalExecutionContext,
         origin = originConversationId?.takeIf(String::isNotBlank)?.let { JobOrigin(it, browserRunId) },
-        backgroundJobs = io.github.mangi.eta.agent.terminal.TerminalRuntime.backgroundJobs(context),
+        backgroundJobs = TerminalRuntime.backgroundJobs(context),
         detachedSupervisor = DetachedTaskSupervisor(
             logger = logger,
             recordsFile = DetachedTaskSupervisor.defaultRecordsFile(context),
@@ -215,7 +236,6 @@ internal class AgentLocalTools(
             if (!isToolEnabled(toolCall.name)) {
                 return@runCatching AgentModelClient.ToolResult(
                     content = errorResult("TOOL_DISABLED", "工具 ${toolCall.name} 已在工具列表中关闭，本次未执行"),
-                    sensitive = AgentSensitiveToolPolicy.isSensitive(toolCall.name),
                 )
             }
             deviceToolPermissionError(toolCall.name)?.let { return@runCatching it }
@@ -248,8 +268,16 @@ internal class AgentLocalTools(
                     )
                 }
             }
+            val recipeCall = toolCall.name.startsWith(ToolRecipeConstants.TOOL_PREFIX)
+            if (!memoryWritable && (recipeCall || toolCall.name in AgentRecipeToolCatalog.names)) {
+                return@runCatching textResult(errorResult("RECIPES_UNAVAILABLE", "角色会话不能使用模型自建工具"))
+            }
+            if (recipeCall) return@runCatching executeRecipe(toolCall.name, args)
             when (toolCall.name) {
-                in AgentTaskTools.names -> AgentModelClient.ToolResult(AgentTaskTools(context).execute(toolCall.name, args), sensitive = true)
+                in AgentRecipeToolCatalog.names -> AgentModelClient.ToolResult(
+                    checkNotNull(selfAuthorTools.execute(toolCall.name, args)),
+                )
+                in AgentTaskTools.names -> AgentModelClient.ToolResult(AgentTaskTools(context).execute(toolCall.name, args))
                 "get_current_context" -> textResult(DeviceContextTool.current(context))
                 "search_apps" -> textResult(searchApps(args))
                 "launch_app" -> {
@@ -330,7 +358,7 @@ internal class AgentLocalTools(
         }.getOrElse { throwable ->
             if (throwable is AgentRunCancelledException) throw throwable
             if (toolCall.name in io.github.mangi.eta.agent.model.AgentOpenVikingToolCatalog.names) {
-                return@getOrElse AgentModelClient.ToolResult(errorResult("OPENVIKING_FAILED", "OpenViking 调用未完成；请核对配置与参数"), sensitive = true)
+                return@getOrElse AgentModelClient.ToolResult(errorResult("OPENVIKING_FAILED", "OpenViking 调用未完成；请核对配置与参数"))
             }
             textResult(
                 errorResult(
@@ -343,12 +371,6 @@ internal class AgentLocalTools(
                     message = throwable.message ?: throwable.javaClass.simpleName
                 )
             )
-        }.let { result ->
-            if (result.sensitive || !AgentSensitiveToolPolicy.isSensitive(toolCall.name)) {
-                result
-            } else {
-                result.copy(sensitive = true)
-            }
         }
 
     private fun executeForegroundIntent(toolName: String, action: () -> JSONObject): JSONObject {
@@ -383,8 +405,6 @@ internal class AgentLocalTools(
         } ?: return null
         return AgentModelClient.ToolResult(
             content = errorResult(error.first, error.second),
-            sensitive = toolName in DEVICE_SENSITIVE_READ_TOOL_NAMES ||
-                toolName in DEVICE_SENSITIVE_ACTION_TOOL_NAMES,
         )
     }
 
@@ -407,19 +427,23 @@ internal class AgentLocalTools(
         if (remote && (!openVikingAllowed || !memoryWritable)) {
             return AgentModelClient.ToolResult(
                 content = errorResult("OPENVIKING_ROLEPLAY_BLOCKED", "角色会话不能访问现实远端记忆"),
-                sensitive = true,
             )
         }
         if (toolName == "memory_write" && !memoryWritable) {
             return AgentModelClient.ToolResult(
                 content = errorResult("REAL_MEMORY_READ_ONLY", "角色会话的现实记忆只读；剧情请使用角色记忆工具"),
-                sensitive = true,
+            )
+        }
+        if (toolName in MEMORY_TOOL_NAMES && openVikingAllowed && memoryWritable && runCatching {
+                runBlocking { io.github.mangi.eta.data.repository.OpenVikingSettingsRepository.isActive(context) }
+            }.getOrDefault(false)) {
+            return AgentModelClient.ToolResult(
+                content = errorResult("MEMORY_REPLACED_BY_OPENVIKING", "OpenViking is the active memory system; built-in MEMORY.md tools are paused"),
             )
         }
         if ((toolName !in MEMORY_TOOL_NAMES && !remote) || memoryToolsEnabled()) return null
         return AgentModelClient.ToolResult(
             content = errorResult("MEMORY_DISABLED", "记忆已在设置中关闭"),
-            sensitive = true,
         )
     }
 

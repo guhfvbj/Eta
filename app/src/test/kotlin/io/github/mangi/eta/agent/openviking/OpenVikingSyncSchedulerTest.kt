@@ -1,6 +1,12 @@
 package io.github.mangi.eta.agent.openviking
 
 import android.app.Application
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.PersistableBundle
 import io.github.mangi.eta.data.repository.OpenVikingPayloadCipher
 import io.github.mangi.eta.data.repository.OpenVikingSecretsUnavailable
 import kotlinx.coroutines.Dispatchers
@@ -10,11 +16,68 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class OpenVikingSyncSchedulerTest {
+    @Test fun replacesPendingJobWhenMeteredPolicyChangesEvenIfDueTimeDoesNotMoveEarlier() {
+        val app = RuntimeEnvironment.getApplication()
+        val scheduler = app.getSystemService(JobScheduler::class.java)!!
+        val jobId = OpenVikingSyncScheduler.JOB_ID
+        val now = 1_000_000L
+        val legacyDue = now + 1_000L
+        val due = legacyDue + 1_000L
+        val legacy = JobInfo.Builder(jobId, ComponentName(app, OpenVikingSyncJobService::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+            .setMinimumLatency(legacyDue - now)
+            .setPersisted(true)
+            .setExtras(PersistableBundle().apply {
+                putString("connection", "fixture")
+                putLong("due_at", legacyDue)
+            })
+            .build()
+        assertEquals(JobScheduler.RESULT_SUCCESS, scheduler.schedule(legacy))
+
+        OpenVikingSyncScheduler.scheduleIfNeeded(app, scheduler, "fixture", due, now, force = false, allowMeteredSync = true)
+        val meteredJob = scheduler.getPendingJob(jobId)!!
+        assertTrue(meteredJob.requiredNetwork!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+        assertFalse(meteredJob.requiredNetwork!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+
+        val later = due + 1_000L
+        OpenVikingSyncScheduler.scheduleIfNeeded(app, scheduler, "fixture", later, now, force = false, allowMeteredSync = true)
+        assertEquals(due, scheduler.getPendingJob(jobId)!!.extras.getLong("due_at"))
+
+        OpenVikingSyncScheduler.scheduleIfNeeded(app, scheduler, "fixture", later, now, force = false, allowMeteredSync = false)
+        assertTrue(scheduler.getPendingJob(jobId)!!.requiredNetwork!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+    }
+
+    @Test fun networkGuardAllowsValidatedCellularOnlyWhenMeteredSyncIsEnabled() {
+        val app = RuntimeEnvironment.getApplication()
+        val manager = app.getSystemService(ConnectivityManager::class.java)!!
+        val network = manager.activeNetwork!!
+        val capabilities = manager.getNetworkCapabilities(network)!!
+        assertTrue(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+        val shadow = shadowOf(capabilities)
+        shadow.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadow.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+        assertTrue(OpenVikingSyncScheduler.networkAllowed(app, allowMeteredSync = true))
+        assertFalse(OpenVikingSyncScheduler.networkAllowed(app, allowMeteredSync = false))
+
+        shadow.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        assertTrue(OpenVikingSyncScheduler.networkAllowed(app, allowMeteredSync = false))
+
+        shadow.removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        assertFalse(OpenVikingSyncScheduler.networkAllowed(app, allowMeteredSync = true))
+        shadow.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        shadow.removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        assertFalse(OpenVikingSyncScheduler.networkAllowed(app, allowMeteredSync = true))
+        shadowOf(manager).setActiveNetworkInfo(null)
+        assertFalse(OpenVikingSyncScheduler.networkAllowed(app, allowMeteredSync = true))
+    }
+
     @Test fun plansUploadIdleCommitAndSparseTaskPollingThenStopsWhenIdle() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
             assertNull(OpenVikingSyncScheduler.nextDue(f.database, f.settings, f.clock.get()))

@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -67,7 +70,10 @@ import io.github.mangi.eta.data.model.enabledModel
 import io.github.mangi.eta.data.repository.ProviderRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.ui.app.LocalUiStyle
+import io.github.mangi.eta.ui.app.rememberLocalAgentSetting
+import io.github.mangi.eta.ui.showSettingsWriteFailure
 import io.github.mangi.eta.ui.components.EtaChoiceChip
+import io.github.mangi.eta.ui.components.EtaPreferenceGroupItem
 import io.github.mangi.eta.ui.components.ListEmptyState
 import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
@@ -78,9 +84,9 @@ import io.github.mangi.eta.ui.components.coui.CouiButtonRole
 import io.github.mangi.eta.ui.components.coui.CouiChipTabs
 import io.github.mangi.eta.ui.components.coui.CouiConfirmDialog
 import io.github.mangi.eta.ui.components.coui.CouiDropdownPreference
-import io.github.mangi.eta.ui.components.coui.CouiPageBottomSpacer
 import io.github.mangi.eta.ui.components.coui.CouiPreference
-import io.github.mangi.eta.ui.components.coui.CouiScaffoldPage
+import io.github.mangi.eta.ui.components.coui.CouiSectionTitle
+import io.github.mangi.eta.ui.components.coui.CouiLazyScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiSearchBarBox
 import io.github.mangi.eta.ui.components.coui.CouiSwitchPreference
 import io.github.mangi.eta.ui.components.coui.CouiTextField
@@ -122,16 +128,17 @@ internal fun SubagentSettingsScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val agentPrefs = remember { Prefs.localAgentPreferences() }
-    val defaultEnabled = Prefs.Keys.BOOLEAN_DEFAULTS.getValue(Prefs.Keys.AGENT_SUBAGENT_ENABLED)
-    var subagentEnabled by remember(agentPrefs) {
-        mutableStateOf(agentPrefs?.getBoolean(Prefs.Keys.AGENT_SUBAGENT_ENABLED, defaultEnabled) ?: defaultEnabled)
-    }
-
-    val providers by ProviderRepository.providersFlow().collectAsState(initial = emptyList())
-    val primaryProviderId by RuntimeConfigRepository.selectedProviderIdFlow().collectAsState(initial = null)
-    val primaryModelId by RuntimeConfigRepository.selectedModelIdFlow().collectAsState(initial = null)
-    val subagentSettings by RuntimeConfigRepository.subagentSettingsFlow().collectAsState(initial = SubagentSettings())
+    val context = LocalContext.current
+    val enabledKey = Prefs.Keys.AGENT_SUBAGENT_ENABLED
+    val defaultEnabled = Prefs.Keys.BOOLEAN_DEFAULTS.getValue(enabledKey)
+    val preferences = remember { Prefs.localAgentPreferences() }
+    val storedEnabled by rememberLocalAgentSetting(enabledKey) { it.getBoolean(enabledKey, defaultEnabled) }
+    var savingEnabled by remember { mutableStateOf(false) }
+    val subagentEnabled = storedEnabled == true
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
+    val primaryProviderId by remember { RuntimeConfigRepository.selectedProviderIdFlow() }.collectAsState(initial = null)
+    val primaryModelId by remember { RuntimeConfigRepository.selectedModelIdFlow() }.collectAsState(initial = null)
+    val subagentSettings by remember { RuntimeConfigRepository.subagentSettingsFlow() }.collectAsState(initial = SubagentSettings())
 
     var customProfiles by remember { mutableStateOf<List<SubagentProfile>>(emptyList()) }
     fun reloadCustomProfiles() {
@@ -142,7 +149,7 @@ internal fun SubagentSettingsScreen(
         }
     }
     LaunchedEffect(Unit) {
-        RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance)
+        withContext(Dispatchers.IO) { RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance) }
         reloadCustomProfiles()
     }
 
@@ -191,12 +198,22 @@ internal fun SubagentSettingsScreen(
     var editorError by remember { mutableStateOf<String?>(null) }
 
     val onToggleSubagent: (Boolean) -> Unit = { checked ->
-        val targetPrefs = agentPrefs
-        if (targetPrefs != null && targetPrefs.edit().putBoolean(Prefs.Keys.AGENT_SUBAGENT_ENABLED, checked).commit()) {
-            subagentEnabled = checked
-            Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
+        if (preferences != null && !savingEnabled) {
+            savingEnabled = true
             scope.launch {
-                RuntimeConfigRepository.syncToRemotePreferences(EtaApp.serviceInstance)
+                try {
+                    val committed = withContext(Dispatchers.IO) {
+                        val success = preferences.edit().putBoolean(enabledKey, checked).commit()
+                        if (success) {
+                            Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
+                            RuntimeConfigRepository.syncToRemotePreferences(EtaApp.serviceInstance)
+                        }
+                        success
+                    }
+                    if (!committed) showSettingsWriteFailure(context)
+                } finally {
+                    savingEnabled = false
+                }
             }
         }
     }
@@ -244,7 +261,7 @@ internal fun SubagentSettingsScreen(
 
     when (LocalUiStyle.current) {
         AppearanceUiStyle.COUI -> {
-            CouiScaffoldPage(
+            CouiLazyScaffoldPage(
                 title = "Subagent",
                 onBack = onBack,
                 actions = {
@@ -394,77 +411,63 @@ internal fun SubagentSettingsScreen(
                     }
                 },
             ) {
-                Group(title = "通用与模型") {
-                    CouiSwitchPreference(
-                        title = "启用 Subagent",
-                        checked = subagentEnabled,
-                        enabled = agentPrefs != null,
-                        onCheckedChange = onToggleSubagent,
-                    )
-                    Divider()
-                    CouiPreference(
-                        title = "Subagent 模型",
-                        summary = secondarySummary,
-                        enabled = subagentEnabled,
-                        onClick = { showModelSheet = true },
-                    )
-                    if (effortOptions.size > 1) {
+                item(key = "config_group") {
+                    Group(title = "通用与模型") {
+                        CouiSwitchPreference(
+                            title = "启用 Subagent",
+                            checked = subagentEnabled,
+                            enabled = storedEnabled != null && !savingEnabled,
+                            onCheckedChange = onToggleSubagent,
+                        )
                         Divider()
-                        CouiDropdownPreference(
-                            title = "思考强度",
-                            items = effortLabels,
-                            selectedIndex = selectedEffortIndex,
-                            enabled = subagentEnabled,
-                            onSelectedIndexChange = onEffortChange,
-                        )
-                    }
-                }
-
-                Group(title = "Built-in Subagents") {
-                    SubagentProfile.BUILTIN_PROFILES.forEachIndexed { index, profile ->
                         CouiPreference(
-                            title = profile.name,
-                            summary = profile.summary,
-                            onClick = { inspectedProfile = profile },
+                            title = "Subagent 模型",
+                            summary = secondarySummary,
+                            enabled = subagentEnabled,
+                            onClick = { showModelSheet = true },
                         )
-                        if (index < SubagentProfile.BUILTIN_PROFILES.lastIndex) {
+                        if (effortOptions.size > 1) {
                             Divider()
+                            CouiDropdownPreference(
+                                title = "思考强度",
+                                items = effortLabels,
+                                selectedIndex = selectedEffortIndex,
+                                enabled = subagentEnabled,
+                                onSelectedIndexChange = onEffortChange,
+                            )
                         }
                     }
                 }
 
-                Group(title = "Custom Subagents") {
-                    if (customProfiles.isEmpty()) {
-                        ListEmptyState(
-                            title = "暂无自定义 Subagent",
-                            summary = "可在对话中直接让 Eta 创建专属 Subagent（保存在 agents/<name>.md），或点击右上角 + 手动新建",
-                            icon = Icons.Rounded.Extension,
-                            action = {
-                                CouiButton(
-                                    text = "新建 Subagent",
-                                    role = CouiButtonRole.Primary,
-                                    onClick = {
+                subagentProfileItems(SubagentProfile.BUILTIN_PROFILES, "builtin", "Built-in Subagents") {
+                    inspectedProfile = it
+                }
+                subagentProfileItems(customProfiles, "custom", "Custom Subagents") { inspectedProfile = it }
+                if (customProfiles.isEmpty()) {
+                    item(key = "custom-empty") {
+                        if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                            CouiSectionTitle("Custom Subagents")
+                        } else SmallTitle("Custom Subagents")
+                        EtaPreferenceGroupItem(isFirst = true, isLast = true) {
+                            ListEmptyState(
+                                title = "暂无自定义 Subagent",
+                                summary = "可在对话中直接让 Eta 创建专属 Subagent（保存在 agents/<name>.md），或点击右上角 + 手动新建",
+                                icon = Icons.Rounded.Extension,
+                                action = {
+                                    val create = {
                                         editorError = null
                                         editorDraft = CustomSubagentDraft()
-                                    },
-                                )
-                            },
-                        )
-                    } else {
-                        customProfiles.forEachIndexed { index, profile ->
-                            CouiPreference(
-                                title = profile.name,
-                                summary = profile.summary,
-                                onClick = { inspectedProfile = profile },
+                                    }
+                                    if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                                        CouiButton(text = "新建 Subagent", role = CouiButtonRole.Primary, onClick = create)
+                                    } else {
+                                        TextButton(text = "新建 Subagent", onClick = create)
+                                    }
+                                },
                             )
-                            if (index < customProfiles.lastIndex) {
-                                Divider()
-                            }
                         }
                     }
                 }
-
-                CouiPageBottomSpacer()
             }
         }
 
@@ -627,7 +630,7 @@ internal fun SubagentSettingsScreen(
                         SwitchPreference(
                             title = "启用 Subagent",
                             checked = subagentEnabled,
-                            enabled = agentPrefs != null,
+                            enabled = storedEnabled != null && !savingEnabled,
                             onCheckedChange = onToggleSubagent,
                         )
                         ArrowPreference(
@@ -648,53 +651,32 @@ internal fun SubagentSettingsScreen(
                     }
                 }
 
-                item(key = "builtin_group") {
-                    SmallTitle("Built-in Subagents")
-                    Card(
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp),
-                    ) {
-                        SubagentProfile.BUILTIN_PROFILES.forEach { profile ->
-                            ArrowPreference(
-                                title = profile.name,
-                                summary = profile.summary,
-                                onClick = { inspectedProfile = profile },
-                            )
-                        }
-                    }
+                subagentProfileItems(SubagentProfile.BUILTIN_PROFILES, "builtin", "Built-in Subagents") {
+                    inspectedProfile = it
                 }
-
-                item(key = "custom_group") {
-                    SmallTitle("Custom Subagents")
-                    Card(
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp),
-                    ) {
-                        if (customProfiles.isEmpty()) {
+                subagentProfileItems(customProfiles, "custom", "Custom Subagents") { inspectedProfile = it }
+                if (customProfiles.isEmpty()) {
+                    item(key = "custom-empty") {
+                        if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                            CouiSectionTitle("Custom Subagents")
+                        } else SmallTitle("Custom Subagents")
+                        EtaPreferenceGroupItem(isFirst = true, isLast = true) {
                             ListEmptyState(
                                 title = "暂无自定义 Subagent",
                                 summary = "可在对话中直接让 Eta 创建专属 Subagent（保存在 agents/<name>.md），或点击右上角 + 手动新建",
                                 icon = Icons.Rounded.Extension,
                                 action = {
-                                    TextButton(
-                                        text = "新建 Subagent",
-                                        onClick = {
-                                            editorError = null
-                                            editorDraft = CustomSubagentDraft()
-                                        },
-                                    )
+                                    val create = {
+                                        editorError = null
+                                        editorDraft = CustomSubagentDraft()
+                                    }
+                                    if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                                        CouiButton(text = "新建 Subagent", role = CouiButtonRole.Primary, onClick = create)
+                                    } else {
+                                        TextButton(text = "新建 Subagent", onClick = create)
+                                    }
                                 },
                             )
-                        } else {
-                            customProfiles.forEach { profile ->
-                                ArrowPreference(
-                                    title = profile.name,
-                                    summary = profile.summary,
-                                    onClick = { inspectedProfile = profile },
-                                )
-                            }
                         }
                     }
                 }
@@ -806,6 +788,27 @@ private fun SubagentProfileDetailContent(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.subagentProfileItems(
+    profiles: List<SubagentProfile>,
+    section: String,
+    title: String,
+    onSelect: (SubagentProfile) -> Unit,
+) {
+    if (profiles.isEmpty()) return
+    item(key = section) {
+        if (LocalUiStyle.current == AppearanceUiStyle.COUI) CouiSectionTitle(title) else SmallTitle(title)
+    }
+    itemsIndexed(profiles, key = { _, profile -> "$section-${profile.name}" }, contentType = { _, _ -> "subagent" }) { index, profile ->
+        EtaPreferenceGroupItem(isFirst = index == 0, isLast = index == profiles.lastIndex) {
+            if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                CouiPreference(title = profile.name, summary = profile.summary, onClick = { onSelect(profile) })
+            } else {
+                ArrowPreference(title = profile.name, summary = profile.summary, onClick = { onSelect(profile) })
             }
         }
     }

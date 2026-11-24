@@ -3,6 +3,7 @@ package io.github.mangi.eta.ui.app
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,8 +11,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.libxposed.service.XposedService
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.R
@@ -19,6 +20,8 @@ import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.device.RootAccessState
 import io.github.mangi.eta.agent.device.RootAccessStatus
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal data class DeviceCapabilitiesUi(
     val root: RootAccessState,
@@ -31,11 +34,19 @@ internal data class DeviceCapabilitiesUi(
 
 
 @Composable
-internal fun rememberDeviceCapabilities(): DeviceCapabilitiesUi {
+internal fun rememberDeviceCapabilities(captureTools: Boolean = true): DeviceCapabilitiesUi {
     val context = LocalContext.current.applicationContext
     val root by RootAccess.state.collectAsState()
     var xposedConnected by remember { mutableStateOf(EtaApp.serviceInstance != null) }
-    var tools by remember { mutableStateOf(AgentToolCapabilities.capture(context)) }
+    var tools by remember(context) {
+        mutableStateOf(AgentToolCapabilities(
+            rootAvailable = false, accessibilityAvailable = false,
+            notificationsAllowed = false, usageAllowed = false, locationAllowed = false,
+            colorOs = AgentToolCapabilities.isColorOsDevice(), calendarReadable = false,
+            calendarWritable = false, flashlightAvailable = false, hotspotAvailable = false,
+            nfcAvailable = false, nightLightAvailable = false,
+        ))
+    }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner, context) {
         val listener = object : EtaApp.ServiceStateListener {
@@ -43,17 +54,15 @@ internal fun rememberDeviceCapabilities(): DeviceCapabilitiesUi {
                 xposedConnected = service != null
             }
         }
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                RootAccess.refresh(context)
-                tools = AgentToolCapabilities.capture(context)
-            }
-        }
         EtaApp.addServiceStateListener(listener, notifyImmediately = true)
-        owner.lifecycle.addObserver(observer)
-        onDispose {
-            EtaApp.removeServiceStateListener(listener)
-            owner.lifecycle.removeObserver(observer)
+        onDispose { EtaApp.removeServiceStateListener(listener) }
+    }
+    LaunchedEffect(owner, context, captureTools, xposedConnected) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            withContext(Dispatchers.IO) { RootAccess.refresh(context) }
+            if (captureTools) {
+                tools = withContext(Dispatchers.IO) { AgentToolCapabilities.capture(context) }
+            }
         }
     }
     return DeviceCapabilitiesUi(root, xposedConnected, tools.copy(rootAvailable = root.isGranted))

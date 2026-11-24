@@ -2,157 +2,164 @@ package io.github.mangi.eta.ui.screens.prompts
 
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.mangi.eta.R
-import io.github.mangi.eta.ui.components.EtaPreferenceColors
-import io.github.mangi.eta.ui.components.EtaPreferenceGroup
+import io.github.mangi.eta.agent.model.AgentTokenEstimator
+import io.github.mangi.eta.ui.components.EtaTextButton
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * 带粘贴/清空/字数统计的文本框。
- *
- * 长文本经输入法粘贴到 miuix TextField 时会静默失败（实测粘贴后取值为空），
- * 所以额外给一个直接读系统剪贴板的入口，绕开 IME。**不设上限**：写多少存多少，
- * 只在超过 6000 字时把字数提示变成橙色。
- */
 @Composable
 internal fun PromptTextField(
     label: String,
+    subtitle: String?,
     value: String,
+    editable: Boolean,
+    hasOverride: Boolean,
     onValueChange: (String) -> Unit,
-    singleLine: Boolean = false,
+    onReset: () -> Unit,
 ) {
     val context = LocalContext.current
-    val resources = LocalResources.current
-    // 长文本默认折叠：编辑器里摊开两千字会把页面拉成一条，滚都滚不动。
-    val collapsible = !singleLine && value.length > COLLAPSE_CHARS
-    var expanded by remember { mutableStateOf(!collapsible) }
+    var expanded by remember { mutableStateOf(false) }
+    val paste = {
+        val text = readClipboard(context)
+        if (text.isEmpty()) toast(context, context.getString(R.string.prompt_field_paste_empty))
+        else onValueChange(text)
+    }
 
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        if (collapsible && !expanded) {
-            EtaPreferenceGroup(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                    Text(
-                        text = label,
-                        style = MiuixTheme.textStyles.body2,
-                    )
-                    Text(
-                        text = value.replace('\n', ' ').take(COLLAPSED_PREVIEW_CHARS) + "…",
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.prompt_field_collapsed, value.length),
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = EtaPreferenceColors.Orange,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-            }
-        } else {
-            TextField(
-                value = value,
-                onValueChange = onValueChange,
-                label = label,
-                modifier = Modifier.fillMaxWidth().heightIn(max = MAX_EDITOR_HEIGHT),
-                singleLine = singleLine,
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+        Text(label, style = MiuixTheme.textStyles.body2, modifier = Modifier.padding(bottom = 8.dp))
+        if (subtitle != null) {
             Text(
-                text = stringResource(
-                    R.string.prompt_field_stats,
-                    value.length,
-                    estimateTokens(value),
-                ),
-                style = MiuixTheme.textStyles.footnote2,
-                color = if (value.length > PROMPT_WARN_CHARS) {
-                    io.github.mangi.eta.ui.components.EtaPreferenceColors.Orange
-                } else {
-                    MiuixTheme.colorScheme.onSurfaceVariantSummary
-                },
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = stringResource(R.string.prompt_field_paste),
-                style = MiuixTheme.textStyles.footnote2,
-                color = io.github.mangi.eta.ui.components.EtaPreferenceColors.Blue,
-                modifier = Modifier
-                    .padding(end = 16.dp)
-                    .clickableText {
-                        val pasted = readClipboard(context)
-                        if (pasted.isEmpty()) {
-                            toast(context, resources.getString(R.string.prompt_field_paste_empty))
-                        } else {
-                            onValueChange(pasted)
-                            toast(context, resources.getString(R.string.prompt_field_pasted, pasted.length))
-                        }
-                    },
-            )
-            if (!singleLine && value.length > COLLAPSE_CHARS) {
-                Text(
-                    text = stringResource(
-                        if (expanded) R.string.prompt_field_collapse else R.string.prompt_field_expand,
-                    ),
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = EtaPreferenceColors.Blue,
-                    modifier = Modifier
-                        .padding(end = 16.dp)
-                        .clickableText { expanded = !expanded },
-                )
-            }
-            Text(
-                text = stringResource(R.string.prompt_field_clear),
+                subtitle,
                 style = MiuixTheme.textStyles.footnote2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.clickableText { onValueChange("") },
+                modifier = Modifier.padding(bottom = 8.dp),
             )
+        }
+        PromptInput(label, value, editable, onValueChange, Modifier.height(180.dp))
+        PromptFieldActions(value, editable, hasOverride, { expanded = true }, paste, { onValueChange("") }, onReset)
+    }
+
+    if (expanded) {
+        Dialog(
+            onDismissRequest = { expanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.9f).imePadding()
+                    .background(MiuixTheme.colorScheme.surfaceContainer, RoundedCornerShape(20.dp))
+                    .padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, style = MiuixTheme.textStyles.body1, modifier = Modifier.weight(1f))
+                    EtaTextButton(stringResource(R.string.action_done), { expanded = false })
+                }
+                PromptInput(label, value, editable, onValueChange, Modifier.weight(1f))
+                PromptFieldActions(value, editable, hasOverride, null, paste, { onValueChange("") }, onReset)
+            }
         }
     }
 }
 
-private fun Modifier.clickableText(onClick: () -> Unit): Modifier =
-    this.clickable(onClick = onClick)
+@Composable
+private fun PromptInput(
+    label: String,
+    value: String,
+    editable: Boolean,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier,
+) {
+    val colors = MiuixTheme.colorScheme
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        readOnly = !editable,
+        textStyle = MiuixTheme.textStyles.body2.copy(
+            color = if (editable) colors.onSurface else colors.onSurfaceVariantSummary,
+        ),
+        cursorBrush = SolidColor(colors.primary),
+        modifier = modifier.fillMaxWidth()
+            .semantics { contentDescription = label }
+            .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PromptFieldActions(
+    value: String,
+    editable: Boolean,
+    modified: Boolean,
+    onExpand: (() -> Unit)?,
+    onPaste: () -> Unit,
+    onClear: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val tokens = remember(value) { AgentTokenEstimator.text(value) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.prompt_field_stats, value.length, tokens),
+            style = MiuixTheme.textStyles.footnote2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.weight(1f),
+        )
+        FlowRow(modifier = Modifier.weight(2.5f), horizontalArrangement = Arrangement.End) {
+            if (onExpand != null) PromptFieldAction(R.string.prompt_field_expand, true, onExpand)
+            PromptFieldAction(R.string.prompt_field_paste, editable, onPaste)
+            PromptFieldAction(R.string.prompt_field_clear, editable && (!modified || value.isNotEmpty()), onClear)
+            PromptFieldAction(R.string.prompt_field_reset, editable && modified, onReset)
+        }
+    }
+}
+
+@Composable
+private fun PromptFieldAction(label: Int, enabled: Boolean, action: () -> Unit) {
+    EtaTextButton(
+        text = stringResource(label),
+        onClick = action,
+        enabled = enabled,
+        minWidth = 0.dp,
+        minHeight = 44.dp,
+        insideMargin = PaddingValues(horizontal = 5.dp),
+        textStyle = MiuixTheme.textStyles.footnote2,
+    )
+}
 
 private fun readClipboard(context: Context): String {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
-    val clip = manager.primaryClip ?: return ""
-    if (clip.itemCount == 0) return ""
-    return clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return ""
+    val clip = clipboard.primaryClip ?: return ""
+    return if (clip.itemCount == 0) "" else clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
 }
-
-/** 粗估 token：汉字按 1 个算，其余按 4 字符 1 个算。只用于提示量级。 */
-internal fun estimateTokens(text: String): Int {
-    if (text.isEmpty()) return 0
-    var cjk = 0
-    for (char in text) {
-        if (char.code > 0x2E80) cjk++
-    }
-    val rest = text.length - cjk
-    return cjk + (rest + 3) / 4
-}
-
-internal const val PROMPT_WARN_CHARS = 6000
-
-private const val COLLAPSE_CHARS = 600
-private const val COLLAPSED_PREVIEW_CHARS = 160
-private val MAX_EDITOR_HEIGHT = 320.dp

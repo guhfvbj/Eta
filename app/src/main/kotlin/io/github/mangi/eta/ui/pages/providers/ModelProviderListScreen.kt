@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,21 +46,25 @@ import io.github.mangi.eta.data.repository.ProviderRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.ui.app.LocalUiStyle
 import io.github.mangi.eta.ui.components.MiuixDialogActions
+import io.github.mangi.eta.ui.components.EtaPreferenceGroupItem
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiConfirmDialog
 import io.github.mangi.eta.ui.components.coui.CouiIconDivider
-import io.github.mangi.eta.ui.components.coui.CouiPageBottomSpacer
 import io.github.mangi.eta.ui.components.coui.CouiPreference
-import io.github.mangi.eta.ui.components.coui.CouiScaffoldPage
+import io.github.mangi.eta.ui.components.coui.CouiSectionTitle
+import io.github.mangi.eta.ui.components.coui.CouiLazyScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiSearchBarBox
 import io.github.mangi.eta.ui.components.coui.CouiSettingsIcon
 import io.github.mangi.eta.ui.navigation.AppRoute
 import io.github.mangi.eta.ui.navigation.NewProviderType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InputField
+import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -70,13 +76,13 @@ internal fun ModelProviderListScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val providers by ProviderRepository.providersFlow().collectAsState(initial = emptyList())
-    val selectedProviderId by RuntimeConfigRepository.selectedProviderIdFlow().collectAsState(initial = null)
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
+    val selectedProviderId by remember { RuntimeConfigRepository.selectedProviderIdFlow() }.collectAsState(initial = null)
     var searchQuery by remember { mutableStateOf("") }
     var providerToDelete by remember { mutableStateOf<ProviderSetting?>(null) }
 
     LaunchedEffect(Unit) {
-        RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance)
+        withContext(Dispatchers.IO) { RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance) }
     }
 
     val filteredProviders = remember(providers, searchQuery) {
@@ -89,101 +95,65 @@ internal fun ModelProviderListScreen(
         }
     }
 
+    val onSelectProvider: (ProviderSetting) -> Unit = { provider ->
+        scope.launch {
+            RuntimeConfigRepository.setSelectedProviderId(provider.id)
+            withContext(Dispatchers.IO) {
+                RuntimeConfigRepository.syncToRemotePreferences(EtaApp.serviceInstance)
+            }
+        }
+    }
+
     when (LocalUiStyle.current) {
         AppearanceUiStyle.COUI -> {
             val colors = CouiPageDefaults.themeColors()
-            CouiScaffoldPage(title = stringResource(R.string.ui_model_provider_e8c7f5), onBack = onBack) {
-                CouiSearchBarBox(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    placeholder = stringResource(R.string.ui_search_provider_74e049),
-                )
-
-                ProviderSection(title = stringResource(R.string.ui_add_new_provider_74df54)) {
-                    CouiPreference(
-                        title = "从 models.dev 添加",
-                        summary = "浏览 models.dev 社区目录并选择模型",
-                        icon = {
-                            CouiSettingsIcon(
-                                icon = Icons.Rounded.TravelExplore,
-                                tint = colors.accent,
-                            )
-                        },
-                        onClick = { onNavigate(AppRoute.CommunityCatalog) },
-                    )
-                    CouiIconDivider()
-                    CouiPreference(
-                        title = stringResource(R.string.ui_added_openai_compatible_6bd471),
-                        summary = stringResource(R.string.ui_support_chatgpt_deepseek_kimi_glm_qwen_etc_b31d02),
-                        icon = { ProviderBrandIcon(ProviderSourceTypes.OPENAI) },
-                        onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.OpenAiCompatible)) },
-                    )
-                    CouiIconDivider()
-                    CouiPreference(
-                        title = stringResource(R.string.ui_new_anthropic_db6098),
-                        summary = stringResource(R.string.ui_support_anthropic_claude_official_or_compatible_api_de3f80),
-                        icon = { ProviderBrandIcon(ProviderSourceTypes.ANTHROPIC) },
-                        onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.Anthropic)) },
-                    )
-                    CouiIconDivider()
-                    CouiPreference(
-                        title = "新增 Gemini",
-                        summary = "使用 API Key 连接原生 Interactions API",
-                        icon = { ProviderBrandIcon(ProviderSourceTypes.GEMINI) },
-                        onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.Gemini)) },
+            CouiLazyScaffoldPage(title = stringResource(R.string.ui_model_provider_e8c7f5), onBack = onBack) {
+                item(key = "search") {
+                    CouiSearchBarBox(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        placeholder = stringResource(R.string.ui_search_provider_74e049),
                     )
                 }
 
-                ProviderSection(
-                    title = pluralStringResource(
-                        R.plurals.provider_configured_count,
-                        filteredProviders.size,
-                        filteredProviders.size,
-                    ),
-                ) {
-                    if (filteredProviders.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CouiText(
-                                text = if (searchQuery.isBlank()) {
-                                    stringResource(R.string.provider_empty)
-                                } else {
-                                    stringResource(R.string.provider_no_matches)
-                                },
-                                kind = CouiTextKind.ItemSummary,
-                                color = colors.summary,
-                            )
-                        }
-                    } else {
-                        filteredProviders.forEachIndexed { index, provider ->
-                            ProviderListItem(
-                                provider = provider,
-                                isSelected = provider.id == selectedProviderId,
-                                onOpen = { onNavigate(AppRoute.ModelProviderDetail(provider.id)) },
-                                onDelete = if (!provider.isBuiltIn) {
-                                    { providerToDelete = provider }
-                                } else {
-                                    null
-                                },
-                                onSelect = {
-                                    scope.launch {
-                                        RuntimeConfigRepository.setSelectedProviderId(provider.id)
-                                        RuntimeConfigRepository.syncToRemotePreferences(EtaApp.serviceInstance)
-                                    }
-                                },
-                            )
-                            if (index < filteredProviders.lastIndex) {
-                                CouiIconDivider()
-                            }
-                        }
+                item(key = "create_section") {
+                    ProviderSection(title = stringResource(R.string.ui_add_new_provider_74df54)) {
+                        CouiPreference(
+                            title = "从 models.dev 添加",
+                            summary = "浏览 models.dev 社区目录并选择模型",
+                            icon = {
+                                CouiSettingsIcon(
+                                    icon = Icons.Rounded.TravelExplore,
+                                    tint = colors.accent,
+                                )
+                            },
+                            onClick = { onNavigate(AppRoute.CommunityCatalog) },
+                        )
+                        CouiIconDivider()
+                        CouiPreference(
+                            title = stringResource(R.string.ui_added_openai_compatible_6bd471),
+                            summary = stringResource(R.string.ui_support_chatgpt_deepseek_kimi_glm_qwen_etc_b31d02),
+                            icon = { ProviderBrandIcon(ProviderSourceTypes.OPENAI) },
+                            onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.OpenAiCompatible)) },
+                        )
+                        CouiIconDivider()
+                        CouiPreference(
+                            title = stringResource(R.string.ui_new_anthropic_db6098),
+                            summary = stringResource(R.string.ui_support_anthropic_claude_official_or_compatible_api_de3f80),
+                            icon = { ProviderBrandIcon(ProviderSourceTypes.ANTHROPIC) },
+                            onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.Anthropic)) },
+                        )
+                        CouiIconDivider()
+                        CouiPreference(
+                            title = "新增 Gemini",
+                            summary = "使用 API Key 连接原生 Interactions API",
+                            icon = { ProviderBrandIcon(ProviderSourceTypes.GEMINI) },
+                            onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.Gemini)) },
+                        )
                     }
                 }
 
-                CouiPageBottomSpacer()
+                providerItems(filteredProviders, searchQuery, selectedProviderId, onNavigate, { providerToDelete = it }, onSelectProvider)
             }
         }
 
@@ -251,45 +221,7 @@ internal fun ModelProviderListScreen(
                     }
                 }
 
-                item(key = "list_section") {
-                    ProviderSection(title = pluralStringResource(R.plurals.provider_configured_count, filteredProviders.size, filteredProviders.size)) {
-                        if (filteredProviders.isEmpty()) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (searchQuery.isBlank()) {
-                                        stringResource(R.string.provider_empty)
-                                    } else {
-                                        stringResource(R.string.provider_no_matches)
-                                    },
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
-                            }
-                        } else {
-                            filteredProviders.forEach { provider ->
-                                ProviderListItem(
-                                    provider = provider,
-                                    isSelected = provider.id == selectedProviderId,
-                                    onOpen = { onNavigate(AppRoute.ModelProviderDetail(provider.id)) },
-                                    onDelete = if (!provider.isBuiltIn) {
-                                        { providerToDelete = provider }
-                                    } else {
-                                        null
-                                    },
-                                    onSelect = {
-                                        scope.launch {
-                                            RuntimeConfigRepository.setSelectedProviderId(provider.id)
-                                            RuntimeConfigRepository.syncToRemotePreferences(EtaApp.serviceInstance)
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
+                providerItems(filteredProviders, searchQuery, selectedProviderId, onNavigate, { providerToDelete = it }, onSelectProvider)
             }
         }
     }
@@ -465,6 +397,52 @@ private fun ProviderListItem(
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
+        }
+    }
+}
+
+private fun LazyListScope.providerItems(
+    providers: List<ProviderSetting>,
+    query: String,
+    selectedProviderId: String?,
+    onNavigate: (AppRoute) -> Unit,
+    onDelete: (ProviderSetting) -> Unit,
+    onSelect: (ProviderSetting) -> Unit,
+) {
+    item(key = "provider_count") {
+        val title = pluralStringResource(R.plurals.provider_configured_count, providers.size, providers.size)
+        if (LocalUiStyle.current == AppearanceUiStyle.COUI) CouiSectionTitle(title) else SmallTitle(title)
+    }
+    if (providers.isEmpty()) {
+        item(key = "provider_empty") {
+            EtaPreferenceGroupItem(isFirst = true, isLast = true) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val message = stringResource(if (query.isBlank()) R.string.provider_empty else R.string.provider_no_matches)
+                    when (LocalUiStyle.current) {
+                        AppearanceUiStyle.COUI -> CouiText(
+                            text = message, kind = CouiTextKind.ItemSummary, color = CouiPageDefaults.themeColors().summary,
+                        )
+                        AppearanceUiStyle.MIUIX -> Text(
+                            text = message, style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    itemsIndexed(providers, key = { _, provider -> provider.id }, contentType = { _, _ -> "provider" }) { index, provider ->
+        EtaPreferenceGroupItem(isFirst = index == 0, isLast = index == providers.lastIndex, hasLeadingIcon = true) {
+            ProviderListItem(
+                provider = provider,
+                isSelected = provider.id == selectedProviderId,
+                onOpen = { onNavigate(AppRoute.ModelProviderDetail(provider.id)) },
+                onDelete = if (provider.isBuiltIn) null else ({ onDelete(provider) }),
+                onSelect = { onSelect(provider) },
+            )
         }
     }
 }

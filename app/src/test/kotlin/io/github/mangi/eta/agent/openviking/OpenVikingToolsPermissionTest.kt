@@ -18,7 +18,7 @@ class OpenVikingToolsPermissionTest {
         OpenVikingTools(RuntimeEnvironment.getApplication()) { false }.use { tools ->
             for (name in AgentOpenVikingToolCatalog.names) {
                 val result = tools.execute(AgentModelClient.ToolCall(name, name, "{}"))
-                assertTrue(result.sensitive)
+
                 assertEquals("OPENVIKING_ROLEPLAY_BLOCKED", JSONObject(result.content).getString("code"))
             }
         }

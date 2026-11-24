@@ -1,7 +1,7 @@
 package io.github.mangi.eta.ui.screens.prompts
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -9,28 +9,24 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
-import io.github.mangi.eta.agent.prompt.AgentToolPolicy
-import io.github.mangi.eta.agent.prompt.AgentToolPolicyStore
+import io.github.mangi.eta.agent.model.AgentTokenEstimator
+import io.github.mangi.eta.agent.model.SYSTEM_PROMPT_SEPARATOR
 import io.github.mangi.eta.agent.prompt.PromptConflictAnalyzer
-import io.github.mangi.eta.agent.prompt.PromptCustomizationMode
+import io.github.mangi.eta.agent.prompt.PromptCustomization
 import io.github.mangi.eta.agent.prompt.PromptCustomizationStore
 import io.github.mangi.eta.agent.prompt.PromptPreset
 import io.github.mangi.eta.agent.prompt.PromptPresetRepository
-import io.github.mangi.eta.agent.prompt.ToolPolicyMode
-import io.github.mangi.eta.ui.components.EtaArrowPreference
 import io.github.mangi.eta.ui.components.EtaActionPreference
 import io.github.mangi.eta.ui.components.EtaExpandPreference
 import io.github.mangi.eta.ui.components.EtaPreferenceColors
@@ -38,163 +34,116 @@ import io.github.mangi.eta.ui.components.EtaPreferenceDivider
 import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
 import io.github.mangi.eta.ui.components.EtaPreferenceIcon
+import io.github.mangi.eta.ui.components.EtaScaffoldPage
 import io.github.mangi.eta.ui.components.EtaSwitchPreference
-import io.github.mangi.eta.ui.components.EtaScaffoldPage as MiuixScaffoldPage
+import io.github.mangi.eta.ui.components.EtaWindowDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * 提示词编辑器：一份 UI 同时服务两种目标。
- *
- * - [presetMode] = false：编辑"当前配置"（自定义提示词 + 工具边界），保存即生效；
- * - [presetMode] = true：编辑预设（提示词 + 工具集一起），[presetName] 为空表示新建。
- *
- * 两种目标共用同一套工具选择器（[toolSelectionItems]），不再各写一份。
- */
 @Composable
 internal fun PromptEditorScreen(
     onBack: () -> Unit,
     presetMode: Boolean = false,
     presetName: String? = null,
-    onOpenNewPreset: () -> Unit = {},
-    onManageGroups: () -> Unit = {},
+    builtinPreset: Boolean = false,
 ) {
     val context = LocalContext.current
-    val resources = LocalResources.current
-    var mcpToolNames by remember { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(Unit) { mcpToolNames = loadMcpToolNames() }
-    val currentProfile = remember { PromptCustomizationStore.load() }
-    val currentPolicy = remember { AgentToolPolicyStore.load() }
-    val existing = remember(presetName, presetMode) {
-        if (presetMode && presetName != null) PromptPresetRepository.find(context, presetName) else null
+    val scope = rememberCoroutineScope()
+    val profile = remember(presetMode, presetName, builtinPreset) { PromptCustomizationStore.load() }
+    val existing = remember(presetName, builtinPreset) {
+        presetName?.let { PromptPresetRepository.find(context, it, builtinPreset) }
     }
+    val template = remember(profile, existing) {
+        existing?.let { PromptCustomization(enabled = it.enabled, segmentOverrides = it.segmentOverrides) } ?: profile
+    }
+    val initialName = if (existing?.builtin == true) {
+        stringResource(R.string.prompt_preset_copy_name, existing.name)
+    } else existing?.name.orEmpty()
+    val initialDescription = existing?.description.orEmpty()
+    var saved by remember(template) { mutableStateOf(template) }
+    var enabled by remember(template) { mutableStateOf(template.enabled) }
+    var overrides by remember(template) { mutableStateOf(template.segmentOverrides) }
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    var description by remember(initialDescription) { mutableStateOf(initialDescription) }
+    var saving by remember { mutableStateOf(false) }
+    var showExit by remember { mutableStateOf(false) }
+    var showSaveAs by remember { mutableStateOf(false) }
+    var showDiff by remember { mutableStateOf(false) }
+    val defaults = rememberPromptEditorSegments()
+    val draft = saved.copy(enabled = enabled, segmentOverrides = overrides)
+    val effectiveTexts = remember(draft, defaults) {
+        defaults.map { (segment, default) -> draft.overrideFor(segment) ?: default }
+    }
+    val activeTexts = remember(effectiveTexts) { effectiveTexts.filter(String::isNotBlank) }
+    val effectivePrompt = remember(activeTexts) { activeTexts.joinToString(SYSTEM_PROMPT_SEPARATOR) }
+    val estimatedTokens = remember(effectivePrompt) { AgentTokenEstimator.text(effectivePrompt) }
+    val dirty = draft != saved || (presetMode && (name != initialName || description != initialDescription))
+    val activeDraft = remember(draft, defaults) {
+        val activeIds = defaults.map { it.segment.id }.toSet()
+        draft.copy(segmentOverrides = overrides.filterKeys(activeIds::contains))
+    }
+    val conflicts = remember(activeDraft) { PromptConflictAnalyzer.analyze(activeDraft) }
 
-    var savedProfile by remember { mutableStateOf(currentProfile) }
-    var name by remember {
-        mutableStateOf(
-            existing?.name?.let { if (existing.builtin) resources.getString(R.string.prompt_preset_copy_name, it) else it }
-                ?: "",
-        )
-    }
-    var description by remember { mutableStateOf(existing?.description.orEmpty()) }
-    var enabled by remember { mutableStateOf(existing?.let { true } ?: currentProfile.enabled) }
-    var mode by remember { mutableStateOf(existing?.mode ?: currentProfile.mode) }
-    var base by remember { mutableStateOf(existing?.baseSystemPrompt ?: currentProfile.baseSystemPrompt) }
-    var personaName by remember { mutableStateOf(existing?.personaName ?: currentProfile.personaName) }
-    var personaStyle by remember { mutableStateOf(existing?.personaStyle ?: currentProfile.personaStyle) }
-    var append by remember { mutableStateOf(existing?.appendInstructions ?: currentProfile.appendInstructions) }
-    var selector by remember {
-        mutableStateOf(
-            ToolSelectorState(
-                mode = existing?.toolMode ?: currentPolicy.mode,
-                allowed = existing?.allowedTools ?: currentPolicy.allowedTools,
-                customGroups = io.github.mangi.eta.agent.prompt.ToolGroupStore.load(),
-            ),
-        )
-    }
-    val toolMode = selector.mode
-    val allowed = selector.allowed
-
-    val draft = savedProfile.copy(
-        enabled = enabled,
-        mode = mode,
-        baseSystemPrompt = base,
-        personaName = personaName,
-        personaStyle = personaStyle,
-        appendInstructions = append,
-    )
-    val draftPolicy = AgentToolPolicy(mode = toolMode, allowedTools = allowed)
-    // 大段文本每次重组都跑一次正则分词会明显卡；改成停止输入 400ms 后再算。
-    var settled by remember { mutableStateOf(0) }
-    androidx.compose.runtime.LaunchedEffect(draft, draftPolicy) {
-        kotlinx.coroutines.delay(400)
-        settled++
-    }
-    val conflicts = remember(settled, draftPolicy) {
-        PromptConflictAnalyzer.analyze(draft, roleplayActive = false, toolPolicy = draftPolicy)
-    }
-    val blocking = PromptConflictAnalyzer.hasError(conflicts)
-
-    // 改前/改后对比：按需展开才计算，避免每敲一个字就重组 8 条 system。
-    var showEditDiff by remember { mutableStateOf(false) }
-    var beforePreview by remember { mutableStateOf<EffectivePreview?>(null) }
-    var afterPreview by remember { mutableStateOf<EffectivePreview?>(null) }
-    var diffTick by remember { mutableStateOf(0) }
-    LaunchedEffect(draft, toolMode, allowed, showEditDiff) {
-        if (!showEditDiff) return@LaunchedEffect
-        kotlinx.coroutines.delay(500)
-        diffTick++
-    }
-    LaunchedEffect(showEditDiff, diffTick) {
-        if (!showEditDiff) {
-            beforePreview = null
-            afterPreview = null
-            return@LaunchedEffect
+    fun runSave(action: suspend () -> Unit) {
+        if (saving) return
+        saving = true
+        scope.launch {
+            try {
+                action()
+            } finally {
+                saving = false
+            }
         }
-        // 前后都要带上各自的白名单，否则工具集永远相同，增删恒为 0。
-        beforePreview = buildEffectivePreview(context, savedProfile, currentPolicy)
-        afterPreview = buildEffectivePreview(context, draft, draftPolicy)
-    }
-    val dirty = if (presetMode) {
-        true
-    } else {
-        draft != savedProfile || draftPolicy.mode != currentPolicy.mode ||
-            draftPolicy.allowedTools != currentPolicy.allowedTools
     }
 
-    fun saveCurrent() {
-        val next = savedProfile.edit(
-            enabled = enabled,
-            mode = mode,
-            baseSystemPrompt = base,
-            personaName = personaName,
-            personaStyle = personaStyle,
-            appendInstructions = append,
-        )
-        val profileSaved = PromptCustomizationStore.save(next)
-        val policySaved = AgentToolPolicyStore.save(currentPolicy.copy(mode = toolMode, allowedTools = allowed))
-        if (profileSaved && policySaved) {
-            savedProfile = next
-            toast(context, resources.getString(R.string.prompt_studio_saved, next.version))
+    fun saveCurrent(exit: Boolean) = runSave {
+        val next = saved.edit(enabled = enabled, segmentOverrides = overrides)
+        if (withContext(Dispatchers.IO) { PromptCustomizationStore.save(next) }) {
+            saved = next
+            overrides = next.segmentOverrides
+            toast(context, context.getString(R.string.prompt_studio_saved, next.version))
+            if (exit) onBack()
         } else {
-            toast(context, resources.getString(R.string.prompt_studio_save_failed))
+            toast(context, context.getString(R.string.prompt_studio_save_failed))
         }
     }
 
-    fun savePreset() {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) {
-            toast(context, resources.getString(R.string.prompt_preset_editor_need_name))
+    fun savePreset(presetName: String, presetDescription: String, saveAs: Boolean = false) {
+        val cleanName = presetName.trim()
+        if (cleanName.isEmpty()) {
+            toast(context, context.getString(R.string.prompt_preset_editor_need_name))
             return
         }
-        val template = existing ?: PromptPreset.fromCustomization(currentProfile, currentPolicy, trimmed)
-        PromptPresetRepository.upsert(
-            template.copy(
-                name = trimmed,
-                description = description.trim(),
-                mode = mode,
-                baseSystemPrompt = base,
-                personaName = personaName,
-                personaStyle = personaStyle,
-                appendInstructions = append,
-                toolMode = toolMode,
-                allowedTools = allowed,
-                builtin = false,
-            ),
+        val preset = (existing ?: PromptPreset.fromCustomization(draft, cleanName)).copy(
+            name = cleanName,
+            description = presetDescription,
+            enabled = draft.enabled,
+            segmentOverrides = draft.segmentOverrides,
+            builtin = false,
         )
-        toast(context, resources.getString(R.string.prompt_preset_editor_saved, trimmed))
-        onBack()
+        val previousName = existing?.takeUnless { it.builtin }?.name
+        runSave {
+            if (withContext(Dispatchers.IO) { PromptPresetRepository.upsert(preset, previousName) }) {
+                toast(context, context.getString(R.string.prompt_preset_editor_saved, cleanName))
+                if (saveAs) showSaveAs = false else onBack()
+            } else {
+                toast(context, context.getString(R.string.prompt_studio_save_failed))
+            }
+        }
     }
 
-    fun applyToCurrent() {
-        val next = PromptPresetRepository.applyPreset(savedProfile, existing ?: PromptPreset(name = name))
-        PromptCustomizationStore.save(next)
-        AgentToolPolicyStore.save(currentPolicy.copy(mode = toolMode, allowedTools = allowed))
-        toast(context, resources.getString(R.string.prompt_preset_applied, name, next.version))
+    fun requestExit() {
+        if (saving) return
+        if (dirty) showExit = true else onBack()
     }
 
-    MiuixScaffoldPage(
+    BackHandler(enabled = dirty, onBack = ::requestExit)
+
+    EtaScaffoldPage(
         title = stringResource(
             when {
                 !presetMode -> R.string.prompt_studio_editor_title
@@ -202,54 +151,18 @@ internal fun PromptEditorScreen(
                 else -> R.string.prompt_preset_editor_title
             },
         ),
-        onBack = onBack,
+        onBack = ::requestExit,
         modifier = Modifier.imePadding(),
     ) {
-        item(key = "save") {
-            EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                EtaActionPreference(
-                    title = when {
-                        blocking -> stringResource(R.string.prompt_studio_save_blocked)
-                        presetMode -> stringResource(R.string.prompt_preset_editor_save)
-                        !dirty -> stringResource(R.string.prompt_studio_save_clean_title)
-                        !draft.hasContent -> stringResource(R.string.prompt_studio_save_empty)
-                        else -> stringResource(R.string.prompt_studio_save)
-                    },
-                    summary = if (blocking) {
-                        stringResource(R.string.prompt_studio_save_blocked_hint)
-                    } else if (presetMode) {
-                        if (existing?.builtin == true) {
-                            stringResource(R.string.prompt_preset_editor_copy_hint)
-                        } else {
-                            stringResource(R.string.prompt_preset_editor_save_hint)
-                        }
-                    } else {
-                        stringResource(R.string.prompt_studio_save_hint)
-                    },
-                    startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Save, tint = EtaPreferenceColors.Blue) },
-                    onClick = {
-                        if (blocking) return@EtaActionPreference
-                        if (presetMode) savePreset() else saveCurrent()
-                    },
+        item(key = "enable") {
+            EtaPreferenceGroup(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                EtaSwitchPreference(
+                    title = stringResource(R.string.prompt_studio_enable),
+                    summary = customizationStateText(activeDraft),
+                    checked = enabled,
+                    enabled = !saving,
+                    onCheckedChange = { enabled = it },
                 )
-                if (presetMode && existing != null) {
-                    EtaPreferenceDivider(hasLeading = true)
-                    EtaActionPreference(
-                        title = stringResource(R.string.prompt_preset_apply_here),
-                        summary = stringResource(R.string.prompt_preset_apply_here_hint),
-                        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.PlayArrow, tint = EtaPreferenceColors.Green) },
-                        onClick = { applyToCurrent() },
-                    )
-                }
-                if (!presetMode) {
-                    EtaPreferenceDivider(hasLeading = true)
-                    EtaArrowPreference(
-                        title = stringResource(R.string.prompt_preset_save_as),
-                        summary = stringResource(R.string.prompt_preset_save_as_hint),
-                        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Bookmark, tint = EtaPreferenceColors.Yellow) },
-                        onClick = onOpenNewPreset,
-                    )
-                }
             }
         }
 
@@ -258,163 +171,114 @@ internal fun PromptEditorScreen(
                 EtaPreferenceGroupTitle(stringResource(R.string.prompt_preset_editor_meta_group))
             }
             item(key = "meta") {
-                EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        TextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            label = stringResource(R.string.prompt_preset_editor_name),
-                            modifier = Modifier.padding(bottom = 12.dp),
-                            singleLine = true,
-                        )
-                        TextField(
-                            value = description,
-                            onValueChange = { description = it },
-                            label = stringResource(R.string.prompt_preset_editor_description),
-                            singleLine = false,
-                        )
+                EtaPreferenceGroup(Modifier.padding(horizontal = 16.dp)) {
+                    Column(Modifier.padding(16.dp)) {
+                        PresetFields(name, { name = it }, description, { description = it })
                     }
-                }
-            }
-        } else {
-            item(key = "enable_title") {
-                EtaPreferenceGroupTitle(stringResource(R.string.prompt_studio_identity_group))
-            }
-            item(key = "enable") {
-                EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    EtaSwitchPreference(
-                        title = stringResource(R.string.prompt_studio_enable),
-                        summary = customizationStateText(draft),
-                        checked = enabled,
-                        onCheckedChange = { enabled = it },
-                    )
                 }
             }
         }
 
-        item(key = "mode_title") {
-            EtaPreferenceGroupTitle(stringResource(R.string.prompt_studio_mode_group))
-        }
-        item(key = "mode") {
-            EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        item(key = "save") {
+            EtaPreferenceGroup(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 EtaActionPreference(
-                    title = stringResource(R.string.prompt_studio_mode_append),
-                    summary = stringResource(R.string.prompt_studio_mode_append_hint),
-                    startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Tune, tint = EtaPreferenceColors.Blue) },
-                    endActions = { if (mode == PromptCustomizationMode.APPEND) Selected() },
-                    onClick = { mode = PromptCustomizationMode.APPEND },
+                    title = stringResource(if (presetMode) R.string.prompt_preset_editor_save else R.string.prompt_studio_save),
+                    summary = when {
+                        existing?.builtin == true -> stringResource(R.string.prompt_preset_editor_copy_hint)
+                        presetMode -> stringResource(R.string.prompt_preset_editor_save_hint)
+                        else -> stringResource(R.string.prompt_studio_save_hint)
+                    },
+                    startAction = { EtaPreferenceIcon(Icons.Rounded.Save, tint = EtaPreferenceColors.Blue) },
+                    enabled = !saving && (presetMode || dirty),
+                    onClick = { if (presetMode) savePreset(name, description) else saveCurrent(exit = false) },
                 )
                 EtaPreferenceDivider(hasLeading = true)
-                EtaActionPreference(
-                    title = stringResource(R.string.prompt_studio_mode_replace),
-                    summary = stringResource(R.string.prompt_studio_mode_replace_hint),
-                    startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Tune, tint = EtaPreferenceColors.Orange) },
-                    endActions = { if (mode == PromptCustomizationMode.REPLACE) Selected() },
-                    onClick = { mode = PromptCustomizationMode.REPLACE },
-                )
+                if (!presetMode) {
+                    EtaActionPreference(
+                        title = stringResource(R.string.prompt_preset_save_as),
+                        summary = stringResource(R.string.prompt_preset_save_as_hint),
+                        startAction = { EtaPreferenceIcon(Icons.Rounded.Bookmark, tint = EtaPreferenceColors.Yellow) },
+                        enabled = !saving,
+                        onClick = { showSaveAs = true },
+                    )
+                } else {
+                    EtaActionPreference(
+                        title = stringResource(R.string.prompt_preset_apply_here),
+                        summary = stringResource(R.string.prompt_preset_apply_here_hint),
+                        startAction = { EtaPreferenceIcon(Icons.Rounded.PlayArrow, tint = EtaPreferenceColors.Green) },
+                        enabled = !saving,
+                        onClick = {
+                            runSave {
+                                val next = withContext(Dispatchers.IO) {
+                                    PromptCustomizationStore.load().edit(enabled = draft.enabled, segmentOverrides = draft.segmentOverrides)
+                                        .takeIf { PromptCustomizationStore.save(it) }
+                                }
+                                val message = if (next == null) context.getString(R.string.prompt_studio_save_failed)
+                                    else context.getString(R.string.prompt_studio_saved, next.version)
+                                toast(context, message)
+                            }
+                        },
+                    )
+                }
             }
         }
 
         item(key = "content_title") {
             EtaPreferenceGroupTitle(stringResource(R.string.prompt_studio_content_group))
+            Text(
+                text = stringResource(
+                    R.string.prompt_editor_content_summary,
+                    activeTexts.size,
+                    effectivePrompt.length,
+                    estimatedTokens,
+                ),
+                style = MiuixTheme.textStyles.footnote2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            )
         }
-        item(key = "content") {
-            EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    PromptTextField(
-                        label = stringResource(R.string.prompt_studio_base_prompt),
-                        value = base,
-                        onValueChange = { base = it },
-                    )
-                    PromptTextField(
-                        label = stringResource(R.string.prompt_studio_persona_name),
-                        value = personaName,
-                        onValueChange = { personaName = it },
-                        singleLine = true,
-                    )
-                    PromptTextField(
-                        label = stringResource(R.string.prompt_studio_persona_style),
-                        value = personaStyle,
-                        onValueChange = { personaStyle = it },
-                    )
-                    PromptTextField(
-                        label = stringResource(R.string.prompt_studio_append),
-                        value = append,
-                        onValueChange = { append = it },
-                    )
-                }
-            }
-        }
-
-        item(key = "grouping") {
-            EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                listOf("功能", "权限", "字母").forEachIndexed { index, option ->
-                    if (index > 0) EtaPreferenceDivider(hasLeading = true)
-                    EtaActionPreference(
-                        title = stringResource(
-                            when (option) {
-                                "功能" -> R.string.prompt_tool_group_by_feature
-                                "权限" -> R.string.prompt_tool_group_by_root
-                                else -> R.string.prompt_tool_group_by_letter
-                            },
-                        ),
-                        endActions = {
-                            if (selector.grouping == option) {
-                                Text(
-                                    text = stringResource(R.string.prompt_studio_mode_selected),
-                                    style = MiuixTheme.textStyles.footnote2,
-                                    color = EtaPreferenceColors.Blue,
-                                )
-                            }
-                        },
-                        onClick = { selector = selector.copy(grouping = option) },
-                    )
-                }
-            }
-        }
-
-        toolSelectionItems(
-            state = selector,
-            onChange = { selector = it },
-            onManageGroups = onManageGroups,
-            extraTools = mcpToolNames,
-        )
-
-        item(key = "diff_title") {
-            EtaPreferenceGroupTitle(stringResource(R.string.prompt_edit_diff_group))
-        }
-        item(key = "diff_entry") {
-            EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                EtaExpandPreference(
-expanded = showEditDiff,
-                    title = stringResource(
-                        if (showEditDiff) R.string.prompt_edit_diff_hide else R.string.prompt_edit_diff_show,
-                    ),
-                    summary = stringResource(R.string.prompt_edit_diff_hint),
-                    startAction = {
-                        EtaPreferenceIcon(icon = Icons.Rounded.Compare, tint = EtaPreferenceColors.Green)
+        items(defaults.size, key = { "segment-${defaults[it].segment.id}" }) { index ->
+            val definition = defaults[index]
+            val segment = definition.segment
+            EtaPreferenceGroup(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                PromptTextField(
+                    label = editableSegmentLabel(segment),
+                    subtitle = if (segment.dynamic) stringResource(R.string.prompt_field_dynamic_hint) else null,
+                    value = effectiveTexts[index],
+                    editable = enabled && !saving,
+                    hasOverride = segment.id in overrides,
+                    onValueChange = { text ->
+                        overrides = definition.updateOverride(overrides, text)
                     },
-                    onClick = { showEditDiff = !showEditDiff },
+                    onReset = { overrides = definition.updateOverride(overrides, null) },
                 )
             }
         }
 
-        if (showEditDiff && beforePreview != null && afterPreview != null) {
-            item(key = "diff_body") {
-                EditDiffCard(beforePreview!!, afterPreview!!)
+        item(key = "diff") {
+            EtaPreferenceGroup(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                EtaExpandPreference(
+                    expanded = showDiff,
+                    title = stringResource(if (showDiff) R.string.prompt_edit_diff_hide else R.string.prompt_edit_diff_show),
+                    summary = stringResource(R.string.prompt_edit_diff_hint),
+                    startAction = { EtaPreferenceIcon(Icons.Rounded.Compare, tint = EtaPreferenceColors.Green) },
+                    onClick = { showDiff = !showDiff },
+                )
             }
+        }
+        if (showDiff) {
+            item(key = "diff-body") { EditDiffCard(PromptEditDiff.of(defaults, saved, draft)) }
         }
 
         item(key = "conflict_title") {
             EtaPreferenceGroupTitle(stringResource(R.string.prompt_studio_conflict_group, conflicts.size))
         }
         item(key = "conflicts") {
-            EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            EtaPreferenceGroup(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 if (conflicts.isEmpty()) {
                     Text(
-                        text = stringResource(R.string.prompt_studio_conflict_none),
+                        stringResource(R.string.prompt_studio_conflict_none),
                         style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
@@ -425,13 +289,66 @@ expanded = showEditDiff,
             }
         }
     }
+
+    if (showExit) {
+        EtaWindowDialog(
+            show = true,
+            title = stringResource(R.string.prompt_studio_unsaved_title),
+            onDismissRequest = { showExit = false },
+        ) {
+            EtaActionPreference(
+                title = stringResource(R.string.prompt_studio_save_exit),
+                onClick = {
+                    showExit = false
+                    if (presetMode) savePreset(name, description) else saveCurrent(exit = true)
+                },
+            )
+            EtaActionPreference(title = stringResource(R.string.prompt_studio_discard_exit), onClick = onBack)
+            EtaActionPreference(title = stringResource(R.string.action_cancel), onClick = { showExit = false })
+        }
+    }
+
+    if (showSaveAs) {
+        var saveAsName by remember { mutableStateOf("") }
+        var saveAsDescription by remember { mutableStateOf("") }
+        EtaWindowDialog(
+            show = true,
+            title = stringResource(R.string.prompt_preset_save_as),
+            onDismissRequest = { if (!saving) showSaveAs = false },
+        ) {
+            PresetFields(saveAsName, { saveAsName = it }, saveAsDescription, { saveAsDescription = it })
+            EtaActionPreference(
+                title = stringResource(R.string.prompt_preset_editor_save),
+                enabled = !saving,
+                onClick = { savePreset(saveAsName, saveAsDescription, saveAs = true) },
+            )
+            EtaActionPreference(
+                title = stringResource(R.string.action_cancel),
+                enabled = !saving,
+                onClick = { showSaveAs = false },
+            )
+        }
+    }
 }
 
 @Composable
-private fun Selected() {
-    Text(
-        text = stringResource(R.string.prompt_studio_mode_selected),
-        style = MiuixTheme.textStyles.footnote2,
-        color = EtaPreferenceColors.Blue,
+private fun PresetFields(
+    name: String,
+    onNameChange: (String) -> Unit,
+    description: String,
+    onDescriptionChange: (String) -> Unit,
+) {
+    TextField(
+        value = name,
+        onValueChange = onNameChange,
+        label = stringResource(R.string.prompt_preset_editor_name),
+        modifier = Modifier.padding(bottom = 8.dp),
+        singleLine = true,
+    )
+    TextField(
+        value = description,
+        onValueChange = onDescriptionChange,
+        label = stringResource(R.string.prompt_preset_editor_description),
+        singleLine = false,
     )
 }

@@ -96,9 +96,11 @@ internal class OpenVikingOutboxRepository(
 
     /** Call only while holding the durable lease: a prior process may have sent any SENDING request. */
     suspend fun recoverSending(connection: String) = database.withTransaction {
-        dao.activeOperations(connection).filter { it.state == "SENDING" }.forEach { op ->
-            dao.updateOperation(op.copy(state = "UNCERTAIN", errorCode = "PROCESS_INTERRUPTED"))
-            dao.operationMessages(op.id).forEach { dao.updateOutbox(it.copy(state = "UNCERTAIN")) }
+        dao.activeOperations(connection).filter { it.state == "SENDING" || it.state == "UNCERTAIN" && it.kind == "CREATE" }.forEach { op ->
+            // A client-assigned session ID makes CREATE safe to replay, even after a crash.
+            val next = if (op.kind == "CREATE") "RETRY" else "UNCERTAIN"
+            dao.updateOperation(op.copy(state = next, errorCode = "PROCESS_INTERRUPTED", nextAttemptAt = now()))
+            dao.operationMessages(op.id).forEach { dao.updateOutbox(it.copy(state = next)) }
         }
         for (turn in dao.evictableTurns(connection).filter { it.expiresAt <= now() }) {
             val removed = dao.deleteAutoTurn(turn.sessionId, turn.turnId)
@@ -129,8 +131,15 @@ internal class OpenVikingOutboxRepository(
         newOperation(session, "CREATE", json.encodeToString(CreateSessionRequest(session.remoteSessionId))).also { dao.insertOperation(it) }
     }
 
-    suspend fun claimCommit(session: OpenVikingSessionEntity): OpenVikingOperationEntity = database.withTransaction {
-        newOperation(session, "COMMIT", json.encodeToString(CommitRequest()), session.ackedSeq).also { dao.insertOperation(it) }
+    suspend fun isClosed(session: OpenVikingSessionEntity): Boolean =
+        OpenVikingContextCache(database, cipher).epochForScopeKey(session.connectionId, session.localScopeKey) > session.contextEpoch
+
+    suspend fun claimCommit(session: OpenVikingSessionEntity, keepTail: Boolean = false): OpenVikingOperationEntity = database.withTransaction {
+        val tail = if (keepTail) dao.latestAcknowledged(session.id, session.archivedSeq, 3) else emptyList()
+        val keep = if (tail.size == 3) 2 else 0
+        val through = if (keep > 0) tail.last() else session.ackedSeq
+        newOperation(session, "COMMIT", json.encodeToString(CommitRequest(keepRecentCount = keep)),
+            through).also { dao.insertOperation(it) }
     }
 
     private fun newOperation(session: OpenVikingSessionEntity, kind: String, body: String, through: Long = 0): OpenVikingOperationEntity {
@@ -159,7 +168,7 @@ internal class OpenVikingOutboxRepository(
         sending
     }
 
-    suspend fun acknowledge(operation: OpenVikingOperationEntity, taskId: String? = null) = database.withTransaction {
+    suspend fun acknowledge(operation: OpenVikingOperationEntity, taskId: String? = null, archived: Boolean = true) = database.withTransaction {
         val session = checkNotNull(dao.session(operation.sessionId))
         when (operation.kind) {
             "CREATE" -> dao.updateSession(session.copy(remoteCreated = true))
@@ -170,18 +179,21 @@ internal class OpenVikingOutboxRepository(
                 dao.updateSession(session.copy(ackedSeq = maxOf(session.ackedSeq, operation.throughSeq), lastAppendAt = now()))
             }
             "COMMIT" -> {
-                require(!taskId.isNullOrBlank())
-                dao.updateSession(session.copy(archivedSeq = maxOf(session.archivedSeq, operation.throughSeq), lastCommitAt = now()))
+                require(!archived || !taskId.isNullOrBlank())
+                dao.updateSession(session.copy(
+                    archivedSeq = if (archived) maxOf(session.archivedSeq, operation.throughSeq) else session.archivedSeq,
+                    lastCommitAt = now(),
+                ))
             }
         }
-        dao.updateOperation(operation.copy(state = if (taskId == null) "ACKNOWLEDGED" else "POLLING",
+        dao.updateOperation(operation.copy(state = if (taskId != null) "POLLING" else if (archived) "ACKNOWLEDGED" else "SKIPPED",
             requestCipher = byteArrayOf(), taskId = taskId, nextAttemptAt = if (taskId == null) 0 else now() + 10000))
         val state = checkNotNull(dao.syncState(operation.connectionId))
         dao.updateSyncState(state.copy(lastSuccessAt = now(), lastError = null))
     }
 
     suspend fun fail(operation: OpenVikingOperationEntity, failure: OpenVikingApiException) = database.withTransaction {
-        val uncertain = failure.mayHaveReachedServer
+        val uncertain = failure.mayHaveReachedServer && operation.kind != "CREATE"
         val attempt = operation.attemptCount + 1
         val backoff = (30000L shl attempt.coerceAtMost(7)).coerceAtMost(3600000L)
         dao.updateOperation(operation.copy(state = if (uncertain) "UNCERTAIN" else "RETRY",

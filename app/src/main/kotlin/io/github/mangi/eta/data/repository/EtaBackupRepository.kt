@@ -1,6 +1,7 @@
 package io.github.mangi.eta.data.repository
 
 import android.content.Context
+import io.github.mangi.eta.agent.tool.AgentToolRecipeStore
 import androidx.room.withTransaction
 import io.github.mangi.eta.data.db.ConversationContextCheckpointEntity
 import io.github.mangi.eta.data.db.ConversationEntity
@@ -44,6 +45,7 @@ internal data class EtaBackupDocument(
     val conversationState: ConversationStateEntity? = null,
     val memoryMd: String = "",
     val roleplay: CharacterBackupData? = null,
+    val toolRecipes: List<String>? = null,
 ) {
     companion object {
         const val FORMAT = "eta-backup"
@@ -129,6 +131,9 @@ internal object EtaBackupRepository {
                     phase = "export_roleplay"
                     val roleplay = CharacterBackupTransfer.snapshot(appContext, boundAvatars)
                     writer.value("roleplay", CharacterBackupData.serializer().nullable, roleplay)
+                    phase = "export_tool_recipes"
+                    writer.value("toolRecipes", ListSerializer(String.serializer()),
+                        AgentToolRecipeStore.get(appContext).backupEntries())
                     EtaBackupSummary(providers.size, providers.sumOf { it.models.size }, conversationCount,
                         messageCount, memory.toByteArray(Charsets.UTF_8).size, roleplay.characters.size)
                 }
@@ -151,12 +156,15 @@ internal object EtaBackupRepository {
             EtaBackupJsonStreams.stage(appContext, input) { phase = it }.use { staged ->
                 phase = "validate_import"
                 val summary = EtaBackupValidation.validate(staged)
+                val document = staged.header
+                val recipeStore = AgentToolRecipeStore.get(appContext)
+                val backupRecipes = document.toolRecipes?.let(recipeStore::decodeBackup)
                 // Operational remote identity is device-local and never restored from user data.
                 // Disable before replacing conversations so no old worker can upload into them.
                 OpenVikingSettingsRepository.disable()
                 io.github.mangi.eta.agent.openviking.OpenVikingSyncScheduler.cancel(appContext)
-                val document = staged.header
                 val database = EtaDatabase.get(appContext)
+                val previousRecipes = backupRecipes?.let { recipeStore.all() }
                 val previousMemory = AgentMemoryRepository.snapshot().content
                 val previousRoleMemories = document.roleplay?.assets.orEmpty().associate {
                     it.characterId to CharacterMemoryRepository.snapshot(appContext, it.characterId).content
@@ -170,6 +178,7 @@ internal object EtaBackupRepository {
                 // 显式检查原任务取消，使 Room 提交到凭据清理之间不留下被取消打断的空隙。
                 withContext(NonCancellable) {
                     var memoryWriteStarted = false
+                    var recipesRestored = false
                     try {
                         database.withTransaction {
                             cancellation.ensureActive()
@@ -212,6 +221,11 @@ internal object EtaBackupRepository {
                             memoryWriteStarted = true
                             AgentMemoryRepository.replaceAll(document.memoryMd)
                             document.roleplay?.let { CharacterBackupTransfer.restoreMemories(appContext, it) }
+                            if (backupRecipes != null) {
+                                phase = "restore_tool_recipes"
+                                recipeStore.restoreBackup(backupRecipes)
+                                recipesRestored = true
+                            }
                             cancellation.ensureActive()
                         }
                     } catch (failure: Throwable) {
@@ -225,9 +239,15 @@ internal object EtaBackupRepository {
                                 }
                             }
                         }
+                        if (recipesRestored) {
+                            try { recipeStore.restoreBackup(checkNotNull(previousRecipes)) } catch (restoreFailure: Throwable) {
+                                failure.addSuppressed(restoreFailure)
+                            }
+                        }
                         CharacterBackupTransfer.discardAssets(avatarPaths, failure)
                         throw failure
                     }
+                    if (recipesRestored) AgentToolRecipeStore.invalidateCache()
                     onCommitted()
                     try {
                         phase = "clear_provider_credentials"
@@ -265,7 +285,10 @@ internal object EtaBackupRepository {
     }
 
     suspend fun inspect(context: Context, input: InputStream): EtaBackupSummary = withContext(Dispatchers.IO) {
-        EtaBackupJsonStreams.stage(context.applicationContext, input).use { EtaBackupValidation.validate(it) }
+        EtaBackupJsonStreams.stage(context.applicationContext, input).use { staged ->
+            staged.header.toolRecipes?.let { AgentToolRecipeStore.get(context).decodeBackup(it) }
+            EtaBackupValidation.validate(staged)
+        }
     }
 
     private suspend fun <T> exportRows(load: suspend (Int) -> List<T>, write: suspend (T) -> Unit) {

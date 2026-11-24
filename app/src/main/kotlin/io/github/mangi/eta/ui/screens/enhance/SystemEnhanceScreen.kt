@@ -33,7 +33,7 @@ fun SystemEnhanceScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val capabilities = rememberDeviceCapabilities()
+    val capabilities = rememberDeviceCapabilities(captureTools = false)
     val canRequestRoot = capabilities.root.suPresent && !capabilities.root.isGranted
     val rootButtonText = stringResource(
         if (canRequestRoot) R.string.capability_root_request else R.string.capability_root_refresh,

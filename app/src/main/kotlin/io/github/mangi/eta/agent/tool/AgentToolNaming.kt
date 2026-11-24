@@ -36,7 +36,9 @@ internal object AgentToolNaming {
         table[name]?.let { entry ->
             val parts = entry.split('|')
             Face(label = parts.getOrElse(1) { name }, category = parts[0])
-        } ?: mcpFace(name) ?: Face(label = name, category = CATEGORY_OTHER)
+        } ?: mcpFace(name) ?: if (name.startsWith(ToolRecipeConstants.TOOL_PREFIX)) {
+            Face(name.removePrefix(ToolRecipeConstants.TOOL_PREFIX), "技能与扩展")
+        } else Face(label = name, category = CATEGORY_OTHER)
 
     /**
      * MCP 服务器带来的工具（`mt_apk_workspace_open_0659234f` 这种）名字由服务端决定，
@@ -52,8 +54,11 @@ internal object AgentToolNaming {
     }
 
     private val table: Map<String, String> = mapOf(
-        "tools_use_group" to "MCP 工具|加载 MCP 服务器",
-        "tools_search" to "MCP 工具|搜索 MCP 工具",
+        "tools_use_group" to "技能与扩展|加载工具组",
+        "tools_search" to "技能与扩展|搜索工具",
+        "tool_call" to "技能与扩展|调用延迟工具",
+        "eta_author_tool" to "技能与扩展|创建或管理配方",
+        "eta_list_recipes" to "技能与扩展|查看配方",
         // 屏幕与界面
         "get_current_context" to "屏幕与界面|读当前时间与位置",
         "search_apps" to "屏幕与界面|查找已装应用",
@@ -162,6 +167,8 @@ internal object AgentToolNaming {
         "ov_read" to "记忆与人格|OpenViking 读取",
         "ov_list" to "记忆与人格|OpenViking 目录",
         "ov_search" to "记忆与人格|OpenViking 搜索",
+        "ov_grep" to "记忆与人格|OpenViking 文本匹配",
+        "ov_glob" to "记忆与人格|OpenViking 路径匹配",
         "character_memory_get" to "记忆与人格|读角色记忆",
         "character_memory_write" to "记忆与人格|写角色记忆",
 

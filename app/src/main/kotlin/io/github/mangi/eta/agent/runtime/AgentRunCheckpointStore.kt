@@ -12,7 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
 /**
- * 在途 run 的 UI 事件、完整脱敏 transcript 与模型上下文快照。
+ * 在途 run 的 UI 事件、完整 transcript 与模型上下文快照。
  * 三者用途独立；配置和密钥不落盘，敏感工具原始数据由会话 codec 过滤。
  */
 internal object AgentRunCheckpointStore {

@@ -13,7 +13,7 @@ import java.util.zip.ZipOutputStream
  * 预设包的读写。
  *
  * 只认两种输入：zip（内含 `preset.json`）或裸 JSON。单包上限 256KB，
- * 逐字段上限见 [PromptPreset.MAX_FIELD_CHARS]；解析失败返回明确错误，不做"尽力而为"。
+ * 解析失败时返回错误。
  */
 internal object PromptPresetCodec {
     private const val ENTRY_NAME = "preset.json"
@@ -40,19 +40,24 @@ internal object PromptPresetCodec {
             }
         }.getOrNull() ?: return Result.Failure("读不到文件内容")
 
+        return decode(bytes)
+    }
+
+    fun decode(bytes: ByteArray): Result<PromptPreset> {
+        if (bytes.size > PromptPreset.MAX_BUNDLE_BYTES) return Result.Failure("包太大，超过 256 KB")
         val json = if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
             readZipEntry(bytes) ?: return Result.Failure("zip 里没有 preset.json")
         } else {
             bytes.toString(Charsets.UTF_8)
         }
         val preset = runCatching { PromptPreset.fromJson(JSONObject(json)) }.getOrNull()
-            ?: return Result.Failure("preset.json 格式不对（缺 name 或字段超长）")
+            ?: return Result.Failure("preset.json 格式不对")
         return Result.Ok(preset)
     }
 
     fun write(context: Context, uri: Uri, preset: PromptPreset): Result<Unit> {
-        val payload = encode(preset)
         return runCatching {
+            val payload = encode(preset)
             context.contentResolver.openOutputStream(uri)?.use { it.write(payload) }
                 ?: return Result.Failure("无法写入目标文件")
             Result.Ok(Unit)
@@ -61,12 +66,14 @@ internal object PromptPresetCodec {
 
     fun encode(preset: PromptPreset): ByteArray {
         val json = preset.toJson().toString(2).toByteArray(Charsets.UTF_8)
+        require(json.size <= PromptPreset.MAX_BUNDLE_BYTES) { "包太大，超过 256 KB" }
         val buffer = ByteArrayOutputStream()
         ZipOutputStream(buffer).use { zip ->
             zip.putNextEntry(ZipEntry(ENTRY_NAME))
             zip.write(json)
             zip.closeEntry()
         }
+        require(buffer.size() <= PromptPreset.MAX_BUNDLE_BYTES) { "包太大，超过 256 KB" }
         return buffer.toByteArray()
     }
 

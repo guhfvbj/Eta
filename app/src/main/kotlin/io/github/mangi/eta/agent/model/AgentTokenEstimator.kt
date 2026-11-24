@@ -57,7 +57,7 @@ internal object AgentTokenEstimator {
     fun bounded(value: Long): Int = value.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
 }
 
-/** Tokens include the request prefix; the fingerprint covers only sanitized durable history. */
+/** Tokens include the request prefix; the fingerprint covers only durable history. */
 @Serializable
 internal data class AgentContextTokenBaseline(
     val lastContextTokens: Int,

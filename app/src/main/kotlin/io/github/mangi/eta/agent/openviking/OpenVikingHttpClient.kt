@@ -23,10 +23,10 @@ internal class OpenVikingHttpClient(
     baseUrl: String,
     private val apiKey: String,
     private val actorPeer: String = "eta",
-    private val timeoutMs: Long = 3000,
+    private val timeoutMs: Long = 10000,
     private val cancellation: OpenVikingCancellation? = null,
     private val maxResponseBytes: Int = 512 * 1024,
-    private val mutationTimeoutMs: Long = 30000,
+    private val mutationTimeoutMs: Long = 45000,
     transport: OkHttpClient = sharedTransport,
     // Test fixture injection only; production configuration always requires HTTPS.
     allowLoopbackHttpForTests: Boolean = false,
@@ -37,8 +37,8 @@ internal class OpenVikingHttpClient(
     }) baseUrl.trimEnd('/').toHttpUrl() else OpenVikingSettings.normalizeBaseUrl(baseUrl).toHttpUrl()
     private val client = transport.newBuilder().retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false)
-        .connectTimeout(3000, TimeUnit.MILLISECONDS).readTimeout(15000, TimeUnit.MILLISECONDS)
-        .writeTimeout(15000, TimeUnit.MILLISECONDS).build()
+        .connectTimeout(10000, TimeUnit.MILLISECONDS).readTimeout(maxOf(30_000L, timeoutMs + 5_000L), TimeUnit.MILLISECONDS)
+        .writeTimeout(30000, TimeUnit.MILLISECONDS).build()
 
     init {
         require(apiKey.isNotBlank() && apiKey.length <= 8192 && apiKey.all { it.code in 0x21..0x7e })
@@ -59,7 +59,7 @@ internal class OpenVikingHttpClient(
     }
 
     fun contextSearch(request: ContextSearchRequest): ContextSearchResponse {
-        require(request.mode == "context" && request.query.isNotBlank() && request.query.length <= 16000)
+        require(request.mode == "context" && request.query.isNotBlank() && request.query.codePointCount(0, request.query.length) <= 8000)
         require(request.maxTokens in 64..32000 && request.dedupTurns in 0..100)
         require(request.scoreThreshold.isFinite() && request.scoreThreshold in 0.0..1.0)
         require(request.queryExpansion in setOf("auto", "off") && request.peerScope in setOf("actor", "all"))
@@ -74,19 +74,57 @@ internal class OpenVikingHttpClient(
         return raw("POST", listOf("api", "v1", "search", "find"), json.encodeToString(request))
     }
 
-    fun read(uri: String, level: String = "overview"): JsonElement {
+    fun read(uri: String, level: String = "overview", offset: Int? = null, limit: Int? = null, raw: Boolean? = null): JsonElement {
         val endpoint = when (level) { "abstract" -> "abstract"; "overview" -> "overview"; "full" -> "read"; else -> error("Invalid content level") }
-        return raw("GET", listOf("api", "v1", "content", endpoint), query = mapOf("uri" to uri))
+        require(level == "full" || offset == null && limit == null && raw == null)
+        require((offset ?: 0) >= 0 && (limit == null || limit == -1 || limit > 0))
+        return raw("GET", listOf("api", "v1", "content", endpoint), query = buildMap {
+            put("uri", uri)
+            offset?.let { put("offset", it.toString()) }
+            limit?.let { put("limit", it.toString()) }
+            raw?.let { put("raw", it.toString()) }
+        })
     }
 
     fun write(request: WriteContentRequest): JsonElement = raw("POST", listOf("api", "v1", "content", "write"), json.encodeToString(request), mutation = true)
-    fun list(uri: String, recursive: Boolean = false): JsonElement = raw("GET", listOf("api", "v1", "fs", "ls"),
-        query = mapOf("uri" to uri, "output" to "original", "recursive" to recursive.toString()))
+
+    data class Listing(val entries: JsonElement, val hasMore: Boolean)
+
+    fun list(uri: String, recursive: Boolean = false, output: String = "original",
+        absLimit: Int? = null, nodeLimit: Int? = null,
+    ): JsonElement = listPage(uri, recursive, output, absLimit, nodeLimit).entries
+
+    fun listPage(uri: String, recursive: Boolean, output: String, absLimit: Int?, nodeLimit: Int?): Listing {
+        require(output == "original" || output == "agent")
+        val response = raw("GET", listOf("api", "v1", "fs", "ls"), query = buildMap {
+            put("uri", uri)
+            put("output", output)
+            put("recursive", recursive.toString())
+            absLimit?.let { put("abs_limit", it.toString()) }
+            nodeLimit?.let { put("node_limit", it.toString()) }
+        }, unwrap = false) as JsonObject
+        val entries = response.getValue("result")
+        if (entries !is kotlinx.serialization.json.JsonArray && entries !is JsonObject) {
+            throw OpenVikingApiException(OpenVikingErrorCode.PROTOCOL_ERROR)
+        }
+        return Listing(entries, response["has_more"]?.toString() == "true")
+    }
+
+    fun skills(nodeLimit: Int): JsonElement = raw("GET", listOf("api", "v1", "skills"),
+        query = mapOf("node_limit" to nodeLimit.toString()))
+
+    fun grep(request: GrepRequest): JsonElement = raw("POST", listOf("api", "v1", "search", "grep"), json.encodeToString(request))
+    fun glob(request: GlobRequest): JsonElement = raw("POST", listOf("api", "v1", "search", "glob"), json.encodeToString(request))
+
     fun delete(uri: String): JsonElement = raw("DELETE", listOf("api", "v1", "fs"),
         query = mapOf("uri" to uri, "recursive" to "false", "wait" to "false"), mutation = true)
 
     override fun createSession(request: CreateSessionRequest) {
-        raw("POST", listOf("api", "v1", "sessions"), json.encodeToString(request), mutation = true)
+        try {
+            raw("POST", listOf("api", "v1", "sessions"), json.encodeToString(request), mutation = true)
+        } catch (failure: OpenVikingApiException) {
+            if (failure.httpStatus != 409) throw failure
+        }
     }
 
     override fun addMessages(sessionId: String, request: BatchAddMessageRequest) {
@@ -98,7 +136,8 @@ internal class OpenVikingHttpClient(
 
     override fun commit(sessionId: String, request: CommitRequest): CommitResponse {
         val response: CommitResponse = decode(raw("POST", listOf("api", "v1", "sessions", sessionId, "commit"), json.encodeToString(request), mutation = true), mutation = true)
-        if (response.taskId.isBlank()) throw OpenVikingApiException(OpenVikingErrorCode.PROTOCOL_ERROR, mayHaveReachedServer = true)
+        if (response.archived && response.taskId.isNullOrBlank() ||
+            !response.archived && response.status != "skipped") throw OpenVikingApiException(OpenVikingErrorCode.PROTOCOL_ERROR, mayHaveReachedServer = true)
         return response
     }
 
@@ -117,7 +156,7 @@ internal class OpenVikingHttpClient(
     private fun raw(
         method: String, path: List<String>, body: String? = null,
         query: Map<String, String> = emptyMap(), envelope: Boolean = true,
-        mutation: Boolean = false, deadlineMs: Long = if (mutation) mutationTimeoutMs else timeoutMs,
+        mutation: Boolean = false, unwrap: Boolean = true, deadlineMs: Long = if (mutation) mutationTimeoutMs else timeoutMs,
     ): JsonElement {
         val startedSending = AtomicBoolean(false)
         val userCancelled = AtomicBoolean(false)
@@ -129,9 +168,14 @@ internal class OpenVikingHttpClient(
             .header("Accept", "application/json").apply {
                 if (actorPeer.isNotBlank()) header("X-OpenViking-Actor-Peer", actorPeer)
             }.method(method, body?.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        val call = client.newBuilder().eventListener(object : EventListener() {
-            override fun requestHeadersStart(call: Call) { startedSending.set(true) }
-        }).build().newCall(request)
+        val call = client.newBuilder().apply {
+            if (mutation && mutationTimeoutMs > client.readTimeoutMillis) {
+                readTimeout(mutationTimeoutMs, TimeUnit.MILLISECONDS)
+            }
+            eventListener(object : EventListener() {
+                override fun requestHeadersStart(call: Call) { startedSending.set(true) }
+            })
+        }.build().newCall(request)
         call.timeout().timeout(deadlineMs, TimeUnit.MILLISECONDS)
         val binding = cancellation?.register { userCancelled.set(true); call.cancel() }
         try {
@@ -157,7 +201,7 @@ internal class OpenVikingHttpClient(
                 if (obj == null || (obj["status"] as? kotlinx.serialization.json.JsonPrimitive)?.content != "ok" || obj["result"] == null) {
                     throw OpenVikingApiException(OpenVikingErrorCode.PROTOCOL_ERROR, mayHaveReachedServer = mutation)
                 }
-                return obj.getValue("result")
+                return if (unwrap) obj.getValue("result") else obj
             }
         } catch (failure: OpenVikingApiException) { throw failure
         } catch (_: SSLException) {

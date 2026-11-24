@@ -38,7 +38,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
@@ -75,9 +77,11 @@ internal fun DataBackupScreen(
         scope.launch {
             busy = true
             try {
-                val output = context.contentResolver.openOutputStream(uri)
-                    ?: error(context.getString(R.string.data_backup_file_open_failed))
-                val summary = output.use { onExport(it) }
+                val summary = withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri)
+                        ?: error(context.getString(R.string.data_backup_file_open_failed))
+                    output.use { onExport(it) }
+                }
                 Toast.makeText(
                     context,
                     context.getString(
@@ -221,9 +225,11 @@ internal fun DataBackupScreen(
                 scope.launch {
                     busy = true
                     try {
-                        val input = context.contentResolver.openInputStream(uri)
-                            ?: error(context.getString(R.string.data_backup_file_open_failed))
-                        val summary = input.use { onImport(it) }
+                        val summary = withContext(Dispatchers.IO) {
+                            val input = context.contentResolver.openInputStream(uri)
+                                ?: error(context.getString(R.string.data_backup_file_open_failed))
+                            input.use { onImport(it) }
+                        }
                         Toast.makeText(
                             context,
                             context.getString(

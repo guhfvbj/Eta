@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.itos.coui.effect.CouiFloatingRenderer
 import com.itos.coui.effect.LocalCouiContourGlowEnabled
@@ -82,13 +83,16 @@ internal fun rememberCouiSystemToolbarStyle(
     val density = LocalDensity.current.density
     val contour = LocalCouiContourGlowEnabled.current
     val textStyle = rememberCouiTextStyle(CouiTextKind.TopBar)
-    return CouiTopAppBarButtonDefaults.style(dark).copy(
-        contentColor = colors.title,
-        textStyle = textStyle,
-        cursorColor = colors.accent,
-        material = { CouiTopAppBarButtonDefaults.systemMaterial(dark, it) },
-        shadow = { CouiTopAppBarButtonDefaults.shadow(dark, it, density, contour, alphaScale = 1f) },
-    )
+    val defaultStyle = CouiTopAppBarButtonDefaults.style(dark)
+    return remember(defaultStyle, dark, colors, density, contour, textStyle) {
+        defaultStyle.copy(
+            contentColor = colors.title,
+            textStyle = textStyle,
+            cursorColor = colors.accent,
+            material = { CouiTopAppBarButtonDefaults.systemMaterial(dark, it) },
+            shadow = { CouiTopAppBarButtonDefaults.shadow(dark, it, density, contour, alphaScale = 1f) },
+        )
+    }
 }
 
 @Composable
@@ -418,17 +422,21 @@ internal fun CouiLazyScaffoldPage(
             behavior?.state?.contentPadding(innerPadding, localDensity) ?: innerPadding
         }
         WidePageContent { sidePadding ->
+            val contentPadding = remember(topBarAdjustedPadding, sidePadding) {
+                object : PaddingValues {
+                    override fun calculateLeftPadding(layoutDirection: LayoutDirection) = sidePadding
+                    override fun calculateRightPadding(layoutDirection: LayoutDirection) = sidePadding
+                    override fun calculateTopPadding() = topBarAdjustedPadding.calculateTopPadding()
+                    override fun calculateBottomPadding() =
+                        topBarAdjustedPadding.calculateBottomPadding() + CouiPageDefaults.groupSpacing
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .consumeWindowInsets(innerPadding),
-                contentPadding = PaddingValues(
-                    start = sidePadding,
-                    top = topBarAdjustedPadding.calculateTopPadding(),
-                    end = sidePadding,
-                    bottom = topBarAdjustedPadding.calculateBottomPadding() + CouiPageDefaults.groupSpacing,
-                ),
+                contentPadding = contentPadding,
                 overscrollEffect = overscroll,
             ) {
                 content()

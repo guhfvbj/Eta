@@ -718,7 +718,6 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.PromptStudio -> stringResource(R.string.prompt_studio_title)
     is AppRoute.PromptEditor -> stringResource(R.string.prompt_studio_editor_title)
     is AppRoute.PromptVersions -> stringResource(R.string.prompt_studio_versions_title)
-    is AppRoute.PromptTools -> stringResource(R.string.prompt_studio_tools_title)
     is AppRoute.PromptPresets -> stringResource(R.string.prompt_preset_title)
     is AppRoute.PromptSnapshots -> stringResource(R.string.prompt_snapshot_title)
     is AppRoute.PromptSnapshotDetail -> stringResource(R.string.prompt_snapshot_detail_title)
@@ -726,7 +725,6 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.PromptIntegrity -> stringResource(R.string.prompt_integrity_title)
     is AppRoute.PromptEffective -> stringResource(R.string.prompt_effective_title)
     is AppRoute.PromptEffectiveItem -> stringResource(R.string.prompt_effective_title)
-    is AppRoute.PromptToolGroups -> stringResource(R.string.prompt_groups_title)
     is AppRoute.Tasks -> stringResource(R.string.automation_title)
     is AppRoute.Memory -> stringResource(R.string.route_memory)
     is AppRoute.OpenVikingSettings -> stringResource(R.string.openviking_settings_title)
@@ -737,6 +735,8 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.ModelProviders -> stringResource(R.string.route_model_providers)
     is AppRoute.CommunityCatalog -> "从 models.dev 添加"
     is AppRoute.CommunityCatalogProvider -> "选择模型"
+    AppRoute.ToolRecipes -> stringResource(R.string.route_tool_recipes)
+    is AppRoute.ToolRecipeEdit -> stringResource(R.string.recipe_edit_title, route.name)
     is AppRoute.McpServers -> stringResource(R.string.route_mcp_servers)
     is AppRoute.McpServerDetail -> stringResource(R.string.route_mcp_server_detail)
     is AppRoute.ModelProviderDetail -> stringResource(R.string.route_provider_details)

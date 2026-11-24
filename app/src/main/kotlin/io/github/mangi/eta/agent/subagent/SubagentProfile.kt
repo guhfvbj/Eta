@@ -165,7 +165,7 @@ internal data class SubagentProfile(
             "search_qq_chat_images",
             "search_wechat_chat_images",
             "memory_get",
-            "ov_memory_recall", "ov_read", "ov_list", "ov_search",
+            "ov_memory_recall", "ov_read", "ov_list", "ov_search", "ov_grep", "ov_glob",
             "character_memory_get",
             "skills_list",
             "skills_read",

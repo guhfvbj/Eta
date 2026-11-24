@@ -111,7 +111,7 @@ class GeminiInteractionsTest {
         val image = input.getJSONObject(4).getJSONArray("content").getJSONObject(1)
         assertEquals("image/png", image.getString("mime_type"))
         assertEquals("AA==", image.getString("data"))
-        val durable = AgentConversationCodec.encodeTranscriptForStorage(listOf(AgentConversationCodec.durableMessage(assistant)))
+        val durable = AgentConversationCodec.encodeTranscriptForStorage(listOf(AgentConversationCodec.fromJsonObject(assistant)))
         assertFalse(durable.contains("test-signature"))
         assertFalse(GeminiEphemeralState.withoutState(assistant).toString().contains("test-signature"))
     }
@@ -285,7 +285,7 @@ class GeminiInteractionsTest {
         assertEquals(1, events.filterIsInstance<ProviderEvent.HostedToolStarted>().size)
         assertTrue(events.filterIsInstance<ProviderEvent.HostedToolFinished>().single().success)
         assertEquals("result-signature", GeminiEphemeralState.steps(response)!!.getJSONObject(1).getString("signature"))
-        val durable = AgentConversationCodec.encodeTranscriptForStorage(listOf(AgentConversationCodec.durableMessage(response)))
+        val durable = AgentConversationCodec.encodeTranscriptForStorage(listOf(AgentConversationCodec.fromJsonObject(response)))
         assertFalse(durable.contains("<div>"))
         assertFalse(durable.contains("result-signature"))
     }

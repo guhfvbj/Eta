@@ -7,11 +7,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -20,9 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.prompt.PromptCustomization
-import io.github.mangi.eta.agent.prompt.PromptCustomizationMode
 import io.github.mangi.eta.agent.prompt.PromptCustomizationStore
-import io.github.mangi.eta.ui.components.EtaArrowPreference
 import io.github.mangi.eta.ui.components.EtaActionPreference
 import io.github.mangi.eta.ui.components.EtaActionTone
 import io.github.mangi.eta.ui.components.EtaExpandPreference
@@ -32,32 +30,35 @@ import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
 import io.github.mangi.eta.ui.components.EtaPreferenceIcon
 import io.github.mangi.eta.ui.components.EtaScaffoldPage as MiuixScaffoldPage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * 版本历史页：点行只展开详情，恢复与删除都是显式按钮。
- *
- * 卡片统一 fillMaxWidth，避免内容短的卡片比列表行窄一截；
- * 空内容的历史记录默认不列出来（那是早期"空保存"留下的噪声）。
- */
 @Composable
 internal fun PromptVersionsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    var profile by remember { mutableStateOf(PromptCustomizationStore.load()) }
+    val profile = rememberSavedPromptCustomization()
     var expanded by remember { mutableStateOf<Int?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
 
-    val visibleHistory = profile.history.filter { it.hasContent }
-    val hiddenCount = profile.history.size - visibleHistory.size
-
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
     fun persist(next: PromptCustomization, message: String) {
-        if (PromptCustomizationStore.save(next)) {
-            profile = next
-            toast(context, message)
-        } else {
-            toast(context, resources.getString(R.string.prompt_studio_save_failed))
+        if (saving) return
+        saving = true
+        scope.launch {
+            try {
+                if (withContext(Dispatchers.IO) { PromptCustomizationStore.save(next) }) {
+                    toast(context, message)
+                } else {
+                    toast(context, resources.getString(R.string.prompt_studio_save_failed))
+                }
+            } finally {
+                saving = false
+            }
         }
     }
 
@@ -69,20 +70,16 @@ internal fun PromptVersionsScreen(onBack: () -> Unit) {
             EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                     Text(
-                        text = if (profile.hasContent) {
-                            stringResource(R.string.prompt_studio_state_custom_title)
-                        } else {
-                            stringResource(R.string.prompt_studio_state_default_title)
-                        },
+                        text = stringResource(R.string.prompt_studio_version_current, profile.version, profile.revision),
                         style = MiuixTheme.textStyles.body2,
                     )
                     Text(
                         text = stringResource(
                             R.string.prompt_studio_version_meta,
                             formatPromptTime(profile.updatedAt),
-                            profile.baseSystemPrompt.length + profile.personaName.length +
-                                profile.personaStyle.length + profile.appendInstructions.length,
-                        ) + " · rev " + profile.revision,
+                            profile.segmentOverrides.size,
+                            profile.segmentOverrides.values.sumOf(String::length),
+                        ),
                         style = MiuixTheme.textStyles.footnote2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(top = 4.dp),
@@ -96,7 +93,7 @@ internal fun PromptVersionsScreen(onBack: () -> Unit) {
         }
         item(key = "history") {
             EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                if (visibleHistory.isEmpty()) {
+                if (profile.history.isEmpty()) {
                     Text(
                         text = stringResource(R.string.prompt_studio_history_empty),
                         style = MiuixTheme.textStyles.footnote2,
@@ -104,11 +101,19 @@ internal fun PromptVersionsScreen(onBack: () -> Unit) {
                         modifier = Modifier.padding(16.dp),
                     )
                 }
-                visibleHistory.forEachIndexed { index, record ->
+                profile.history.forEachIndexed { index, record ->
                     if (index > 0) EtaPreferenceDivider(hasLeading = true)
                     EtaExpandPreference(
-expanded = expanded == record.version,
-                        title = stringResource(R.string.prompt_studio_history_item, record.version, record.summary),
+                        expanded = expanded == record.version,
+                        title = stringResource(
+                            R.string.prompt_studio_history_item,
+                            record.version,
+                            stringResource(
+                                R.string.prompt_studio_state_content,
+                                record.segmentOverrides.size,
+                                record.segmentOverrides.values.sumOf(String::length),
+                            ),
+                        ),
                         summary = stringResource(R.string.prompt_studio_history_time, formatPromptTime(record.updatedAt)),
                         startAction = {
                             EtaPreferenceIcon(icon = Icons.Rounded.History, tint = EtaPreferenceColors.Green)
@@ -122,15 +127,8 @@ expanded = expanded == record.version,
                                 .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                         ) {
                             Text(
-                                text = stringResource(
-                                    R.string.prompt_studio_history_detail,
-                                    if (record.mode == PromptCustomizationMode.APPEND) {
-                                        stringResource(R.string.prompt_studio_mode_append)
-                                    } else {
-                                        stringResource(R.string.prompt_studio_mode_replace)
-                                    },
-                                    record.baseSystemPrompt.length,
-                                    record.appendInstructions.length,
+                                text = customizationStateText(
+                                    PromptCustomization(enabled = record.enabled, segmentOverrides = record.segmentOverrides),
                                 ) + " · rev " + record.revision,
                                 style = MiuixTheme.textStyles.footnote2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -159,7 +157,7 @@ expanded = expanded == record.version,
                         )
                         EtaPreferenceDivider(hasLeading = true)
                         EtaActionPreference(
-tone = EtaActionTone.Danger,
+                        tone = EtaActionTone.Danger,
                             title = stringResource(R.string.prompt_studio_version_delete),
                             onClick = {
                                 val next = profile.removeHistory(record.version)
@@ -172,30 +170,11 @@ tone = EtaActionTone.Danger,
             }
         }
 
-        if (hiddenCount > 0) {
-            item(key = "hidden_empty") {
-                EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    EtaActionPreference(
-                        title = stringResource(R.string.prompt_studio_history_hidden_empty, hiddenCount),
-                        startAction = {
-                            EtaPreferenceIcon(icon = Icons.Rounded.Tune, tint = EtaPreferenceColors.Orange)
-                        },
-                        onClick = {
-                            persist(
-                                profile.dropEmptyHistory(),
-                                resources.getString(R.string.prompt_studio_history_empty_dropped, hiddenCount),
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
         if (profile.history.isNotEmpty()) {
             item(key = "clear") {
                 EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     EtaActionPreference(
-tone = EtaActionTone.Danger,
+                        tone = EtaActionTone.Danger,
                         title = stringResource(
                             if (confirmClear) R.string.prompt_studio_history_clear_confirm
                             else R.string.prompt_studio_history_clear,

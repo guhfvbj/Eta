@@ -1,6 +1,5 @@
 package io.github.mangi.eta.ui.screens.mcp
 
-import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -75,6 +74,7 @@ import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
 import io.github.mangi.eta.data.repository.McpServerRepository
 import io.github.mangi.eta.ui.app.LocalUiStyle
+import io.github.mangi.eta.ui.app.rememberLocalAgentSetting
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupItem
 import io.github.mangi.eta.ui.components.ListEmptyState
 import io.github.mangi.eta.ui.components.MiuixDialogActions
@@ -85,12 +85,9 @@ import io.github.mangi.eta.ui.components.coui.CouiConfirmDialog
 import io.github.mangi.eta.ui.components.coui.CouiIcon
 import io.github.mangi.eta.ui.components.coui.CouiInputDialog
 import io.github.mangi.eta.ui.components.coui.CouiLazyScaffoldPage
-import io.github.mangi.eta.ui.components.coui.CouiPageBottomSpacer
 import io.github.mangi.eta.ui.components.coui.CouiPreference
-import io.github.mangi.eta.ui.components.coui.CouiScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiSectionTitle
 import io.github.mangi.eta.config.Prefs
-import io.github.mangi.eta.ui.components.coui.CouiDropdownPreference
 import io.github.mangi.eta.ui.components.coui.CouiSwitchPreference
 import io.github.mangi.eta.ui.components.coui.CouiTextField
 import io.github.mangi.eta.ui.components.coui.CouiTopAppBarIconButton
@@ -111,7 +108,6 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -125,30 +121,13 @@ internal fun McpServersScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    remember(context.applicationContext) { Prefs.initLocal(context); true }
-    val localPrefs = remember { Prefs.localAgentPreferences() }
-    var mcpLoadingMode by remember { mutableStateOf(Prefs.mcpLoadingMode()) }
-    DisposableEffect(localPrefs) {
-        val preferences = localPrefs ?: return@DisposableEffect onDispose {}
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == Prefs.Keys.AGENT_MCP_LOADING_MODE) mcpLoadingMode = Prefs.mcpLoadingMode()
-        }
-        preferences.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    val mcpDeferred by rememberLocalAgentSetting(Prefs.Keys.AGENT_MCP_EXPOSURE_DEFERRED) {
+        Prefs.mcpToolExposureDeferred()
     }
-    val loadingModes = listOf(Prefs.Keys.MCP_LOADING_MODE_SEARCH, Prefs.Keys.MCP_LOADING_MODE_GROUP, Prefs.Keys.MCP_LOADING_MODE_OFF)
-    val loadingModeLabels = listOf(
-        stringResource(R.string.mcp_loading_mode_search),
-        stringResource(R.string.mcp_loading_mode_group),
-        stringResource(R.string.mcp_loading_mode_off),
+    val mcpSummary = stringResource(
+        if (mcpDeferred != false) R.string.tools_mcp_deferred_summary else R.string.tools_mcp_deferred_summary_off,
     )
-    val onLoadingModeChange: (Int) -> Unit = { index ->
-        loadingModes.getOrNull(index)?.let { mode ->
-            Prefs.setMcpLoadingMode(mode)
-            mcpLoadingMode = Prefs.mcpLoadingMode()
-        }
-    }
-    val servers by McpServerRepository.serversFlow().collectAsState(initial = emptyList())
+    val servers by remember { McpServerRepository.serversFlow() }.collectAsState(initial = emptyList())
     var showAdd by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -156,7 +135,7 @@ internal fun McpServersScreen(
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    val totalTools = servers.sumOf { it.tools.size }
+    val totalTools = remember(servers) { servers.sumOf { it.tools.size } }
     val totalEnabledTools = servers.sumOf { server ->
         server.tools.count { it.name in server.enabledToolNames }
     }
@@ -227,7 +206,7 @@ internal fun McpServersScreen(
 
     when (LocalUiStyle.current) {
         AppearanceUiStyle.COUI -> {
-            CouiScaffoldPage(
+            CouiLazyScaffoldPage(
                 title = stringResource(R.string.route_mcp_servers),
                 onBack = onBack,
                 actions = {
@@ -238,57 +217,18 @@ internal fun McpServersScreen(
                     )
                 },
             ) {
-                Group(title = stringResource(R.string.mcp_loading_settings)) {
-                    CouiDropdownPreference(
-                        title = stringResource(R.string.mcp_loading_mode_title),
-                        summary = stringResource(R.string.mcp_loading_mode_summary),
-                        items = loadingModeLabels,
-                        selectedIndex = loadingModes.indexOf(mcpLoadingMode).coerceAtLeast(0),
-                        onSelectedIndexChange = onLoadingModeChange,
-                    )
-                }
-                Group(
-                    title = stringResource(R.string.mcp_configured_servers, servers.size),
-                    headerActions = {
-                        if (totalTools > 0) {
-                            GroupBatchTogglePill(
-                                allEnabled = allServersToolsEnabled,
-                                onToggleAll = onToggleAllServersTools,
-                            )
-                        }
-                    },
-                ) {
-                    if (servers.isEmpty()) {
-                        ListEmptyState(
-                            title = stringResource(R.string.mcp_empty_title),
-                            summary = stringResource(R.string.mcp_empty_summary),
-                            icon = Icons.Rounded.Hub,
-                            action = {
-                                CouiButton(
-                                    text = stringResource(R.string.mcp_add_server),
-                                    role = CouiButtonRole.Primary,
-                                    onClick = { showAdd = true },
-                                )
-                            },
+                item(key = "mcp-loading") {
+                    Group {
+                        CouiSwitchPreference(
+                            title = stringResource(R.string.tools_mcp_deferred_title),
+                            summary = mcpSummary,
+                            checked = mcpDeferred != false,
+                            enabled = mcpDeferred != null,
+                            onCheckedChange = Prefs::setMcpToolExposureDeferred,
                         )
-                    } else {
-                        servers.forEachIndexed { index, server ->
-                            CouiPreference(
-                                title = server.name,
-                                summary = stringResource(
-                                    R.string.mcp_server_row_summary,
-                                    server.activeTools.size,
-                                    server.tools.size,
-                                ),
-                                onClick = { onNavigate(AppRoute.McpServerDetail(server.id)) },
-                            )
-                            if (index < servers.lastIndex) {
-                                Divider()
-                            }
-                        }
                     }
                 }
-                CouiPageBottomSpacer()
+                serverItems(servers, totalTools, allServersToolsEnabled, onToggleAllServersTools, { showAdd = true }, onNavigate)
             }
 
             CouiConfirmDialog(
@@ -354,66 +294,17 @@ internal fun McpServersScreen(
                 },
             ) {
                 item(key = "mcp-loading") {
-                    SmallTitle(stringResource(R.string.mcp_loading_settings))
                     Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                        OverlayDropdownPreference(
-                            title = stringResource(R.string.mcp_loading_mode_title),
-                            summary = stringResource(R.string.mcp_loading_mode_summary),
-                            items = loadingModeLabels,
-                            selectedIndex = loadingModes.indexOf(mcpLoadingMode).coerceAtLeast(0),
-                            onSelectedIndexChange = onLoadingModeChange,
+                        SwitchPreference(
+                            title = stringResource(R.string.tools_mcp_deferred_title),
+                            summary = mcpSummary,
+                            checked = mcpDeferred != false,
+                            enabled = mcpDeferred != null,
+                            onCheckedChange = Prefs::setMcpToolExposureDeferred,
                         )
                     }
                 }
-                item(key = "servers") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            SmallTitle(stringResource(R.string.mcp_configured_servers, servers.size))
-                        }
-                        if (totalTools > 0) {
-                            GroupBatchTogglePill(
-                                allEnabled = allServersToolsEnabled,
-                                onToggleAll = onToggleAllServersTools,
-                            )
-                        }
-                    }
-                    Card(
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp),
-                    ) {
-                        if (servers.isEmpty()) {
-                            ListEmptyState(
-                                title = stringResource(R.string.mcp_empty_title),
-                                summary = stringResource(R.string.mcp_empty_summary),
-                                icon = Icons.Rounded.Hub,
-                                action = {
-                                    TextButton(
-                                        text = stringResource(R.string.mcp_add_server),
-                                        onClick = { showAdd = true },
-                                    )
-                                },
-                            )
-                        } else {
-                            servers.forEach { server ->
-                                ArrowPreference(
-                                    title = server.name,
-                                    summary = stringResource(
-                                        R.string.mcp_server_row_summary,
-                                        server.activeTools.size,
-                                        server.tools.size,
-                                    ),
-                                    onClick = { onNavigate(AppRoute.McpServerDetail(server.id)) },
-                                )
-                            }
-                        }
-                    }
-                }
+                serverItems(servers, totalTools, allServersToolsEnabled, onToggleAllServersTools, { showAdd = true }, onNavigate)
             }
 
             WindowDialog(
@@ -489,7 +380,7 @@ internal fun McpServerDetailScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val servers by McpServerRepository.serversFlow().collectAsState(initial = emptyList())
+    val servers by remember { McpServerRepository.serversFlow() }.collectAsState(initial = emptyList())
     val server = servers.firstOrNull { it.id == serverId }
     var working by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
@@ -953,12 +844,6 @@ private fun McpToolSwitchRow(
             val colors = CouiPageDefaults.themeColors(dark)
             val view = LocalView.current
             val headerInteraction = remember { MutableInteractionSource() }
-            var optimisticChecked by remember(checked) { mutableStateOf(checked) }
-            val commitToggle: (Boolean) -> Unit = { target ->
-                optimisticChecked = target
-                onCheckedChange(target)
-            }
-
             Column(
                 modifier = modifier
                     .fillMaxWidth()
@@ -970,14 +855,14 @@ private fun McpToolSwitchRow(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .toggleable(
-                            value = optimisticChecked,
+                            value = checked,
                             interactionSource = headerInteraction,
                             indication = null,
                             enabled = true,
                             role = Role.Switch,
                             onValueChange = { target ->
                                 view.performCouiHapticFeedback(CouiHapticFeedback.Switch, true)
-                                commitToggle(target)
+                                onCheckedChange(target)
                             },
                         ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1002,13 +887,13 @@ private fun McpToolSwitchRow(
                     }
                     Spacer(Modifier.width(12.dp))
                     CouiSwitch(
-                        checked = optimisticChecked,
+                        checked = checked,
                         onCheckedChange = null,
                         dark = dark,
                         colors = CouiSwitchDefaults.colors(colors.accent, dark),
                         enabled = true,
                         interactionSource = headerInteraction,
-                        onDragCheckedChange = commitToggle,
+                        onDragCheckedChange = onCheckedChange,
                     )
                 }
 
@@ -1218,3 +1103,60 @@ internal fun collapseDescriptionPreview(raw: String): String =
         }
         .filter { it.isNotEmpty() }
         .joinToString(" · ")
+
+private fun LazyListScope.serverItems(
+    servers: List<McpServerSetting>,
+    totalTools: Int,
+    allToolsEnabled: Boolean,
+    onToggleAll: () -> Unit,
+    onAdd: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
+    item(key = "servers") {
+        val title = stringResource(R.string.mcp_configured_servers, servers.size)
+        val trailing: @Composable () -> Unit = {
+            if (totalTools > 0) GroupBatchTogglePill(allEnabled = allToolsEnabled, onToggleAll = onToggleAll)
+        }
+        if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+            CouiSectionTitle(text = title) { trailing() }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(end = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) { SmallTitle(title) }
+                trailing()
+            }
+        }
+    }
+    if (servers.isEmpty()) {
+        item(key = "servers-empty") {
+            EtaPreferenceGroupItem(isFirst = true, isLast = true) {
+                ListEmptyState(
+                    title = stringResource(R.string.mcp_empty_title),
+                    summary = stringResource(R.string.mcp_empty_summary),
+                    icon = Icons.Rounded.Hub,
+                    action = {
+                        val label = stringResource(R.string.mcp_add_server)
+                        if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                            CouiButton(text = label, role = CouiButtonRole.Primary, onClick = onAdd)
+                        } else {
+                            TextButton(text = label, onClick = onAdd)
+                        }
+                    },
+                )
+            }
+        }
+    }
+    itemsIndexed(servers, key = { _, server -> server.id }, contentType = { _, _ -> "mcp-server" }) { index, server ->
+        EtaPreferenceGroupItem(isFirst = index == 0, isLast = index == servers.lastIndex) {
+            val summary = stringResource(R.string.mcp_server_row_summary, server.activeTools.size, server.tools.size)
+            val open = { onNavigate(AppRoute.McpServerDetail(server.id)) }
+            if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                CouiPreference(title = server.name, summary = summary, onClick = open)
+            } else {
+                ArrowPreference(title = server.name, summary = summary, onClick = open)
+            }
+        }
+    }
+}

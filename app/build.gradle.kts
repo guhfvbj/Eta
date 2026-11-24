@@ -39,7 +39,7 @@ android {
         minSdk = 33
         targetSdk = 37
         // versionCode 规则：yyyyMMdd + 两位当日序号（01 起），发版时随 versionName 一起手动递增。
-        versionCode = 2026111801
+        versionCode = 2026112204
         versionName = "3.4.5"
 
         ndk {
@@ -122,6 +122,8 @@ android {
         unitTests.isIncludeAndroidResources = true
         // Robolectric 在高版本 JDK 下需要访问内部 API，参数只作用于测试 JVM。
         unitTests.all {
+            // Large backup fixtures and Robolectric share the unit-test worker heap.
+            it.maxHeapSize = "1g"
             // 默认完整执行；Windows 门禁只排除真正依赖 POSIX 系统语义的集成用例。
             if (providers.gradleProperty("eta.excludePosixTests").orNull == "true") {
                 it.useJUnit {

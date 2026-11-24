@@ -31,7 +31,6 @@ internal object OpenAiRequestMessages {
                     remove("_eta_observation")
                     remove("_eta_message_id")
                     remove("_eta_character_profile")
-                    remove("_eta_assistant_screen_context")
                 })
             }
         }
@@ -45,12 +44,11 @@ internal object OpenAiRequestMessages {
             for (index in 0 until source.length()) {
                 val message = source.optJSONObject(index) ?: continue
                 if (message.optString("role") !in roles) continue
-                providerMessageText(message.opt("content"))
-                    .trim()
-                    .takeIf(String::isNotEmpty)
-                    ?.let(::add)
+                val content = providerMessageText(message.opt("content"))
+                val text = if (message is EditableSystemMessage) content else content.trim()
+                if (text.isNotBlank()) add(text)
             }
-        }.joinToString("\n\n")
+        }.joinToString(SYSTEM_PROMPT_SEPARATOR)
 
     private val SYSTEM_ROLES = setOf("system")
     private val RESPONSES_INSTRUCTION_ROLES = setOf("system", "developer")

@@ -3,26 +3,35 @@ package io.github.mangi.eta.ui.screens.prompts
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
-import io.github.mangi.eta.agent.memory.AgentMemoryContext
-import io.github.mangi.eta.agent.model.AgentPromptBuilder
-import io.github.mangi.eta.agent.model.AgentToolCatalog
-import io.github.mangi.eta.agent.model.AgentConversationToolCatalog
-import io.github.mangi.eta.agent.model.AgentToolDirectory
 import io.github.mangi.eta.agent.prompt.PromptConflict
-import io.github.mangi.eta.agent.prompt.PromptConflictLevel
+import io.github.mangi.eta.agent.model.AgentRequestSnapshot
+import io.github.mangi.eta.agent.model.AgentSnapshotAnalysis
+import io.github.mangi.eta.agent.model.SnapshotKind
+import io.github.mangi.eta.agent.model.SYSTEM_PROMPT_SEPARATOR
 import io.github.mangi.eta.agent.model.SystemSegmentKind
 import io.github.mangi.eta.agent.prompt.PromptCustomization
-import io.github.mangi.eta.agent.skill.SkillContext
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.text.SimpleDateFormat
@@ -33,20 +42,15 @@ import java.util.Locale
 @Composable
 internal fun customizationStateText(profile: PromptCustomization): String = when {
     !profile.enabled -> stringResource(R.string.prompt_studio_state_disabled)
-    !profile.hasContent -> stringResource(R.string.prompt_studio_state_no_content)
+    profile.segmentOverrides.isEmpty() -> stringResource(R.string.prompt_studio_state_no_content)
     else -> stringResource(R.string.prompt_studio_state_active)
 }
 
 @Composable
 internal fun customizationContentText(profile: PromptCustomization): String = stringResource(
     R.string.prompt_studio_state_content,
-    profile.baseSystemPrompt.length +
-        profile.personaName.length +
-        profile.personaStyle.length +
-        profile.appendInstructions.length,
-    profile.baseSystemPrompt.length,
-    (profile.personaName.length + profile.personaStyle.length),
-    profile.appendInstructions.length,
+    profile.segmentOverrides.size,
+    profile.segmentOverrides.values.sumOf(String::length),
 )
 
 @Composable
@@ -55,11 +59,6 @@ internal fun ConflictRow(conflict: PromptConflict) {
         Text(
             text = conflict.title,
             style = MiuixTheme.textStyles.body2,
-            color = if (conflict.level == PromptConflictLevel.ERROR) {
-                MiuixTheme.colorScheme.error
-            } else {
-                MiuixTheme.colorScheme.onSurface
-            },
         )
         Text(
             text = conflict.detail,
@@ -69,93 +68,6 @@ internal fun ConflictRow(conflict: PromptConflict) {
         )
     }
 }
-
-/** 真实组装结果：模型配置取自 RuntimeConfigRepository（与聊天同一个来源），不是硬编码默认值。 */
-internal data class EffectivePreview(
-    val system: JSONArray,
-    val tools: JSONArray,
-    val model: String,
-)
-
-internal suspend fun buildEffectivePreview(
-    context: android.content.Context,
-    customization: PromptCustomization,
-    policy: io.github.mangi.eta.agent.prompt.AgentToolPolicy = io.github.mangi.eta.agent.prompt.AgentToolPolicyStore.load(),
-): EffectivePreview? = runCatching {
-    val rawConfig = io.github.mangi.eta.data.repository.RuntimeConfigRepository.currentRuntimeConfig()
-        ?: return@runCatching null
-    // 工具开关不在 buildRuntimeConfig 里：ModelConfig 的默认值是「终端 false、敏感读取 false」，
-    // 真实请求由入口按 Prefs 填充、再与本地权限取交集。预览照同一口径补一步，
-    // 否则会整组少掉终端与文件工具（本次 34 → 21 就是差这一组 13 个）。
-    val permissions = io.github.mangi.eta.agent.runtime.AgentRuntimePolicy.permissions(
-        io.github.mangi.eta.config.Prefs.localAgentPreferences(),
-    )
-    val config = rawConfig.copy(
-        terminalTools = permissions.terminalTools,
-        browserTools = permissions.browserTools,
-        deviceDirectTools = permissions.deviceDirectTools,
-        deviceSensitiveReadTools = permissions.deviceSensitiveReadTools,
-        deviceSensitiveActionTools = permissions.deviceSensitiveActionTools,
-    )
-    val capabilities = io.github.mangi.eta.agent.tool.AgentToolCapabilities.capture(context)
-    // 记忆与技能上下文按真实来源取：缺了它们预览会少掉"记忆快照 / 技能索引"两段，
-    // 也会少掉 memory_* 工具，用户就会看到"19 个"而实际发"34 个"。
-    val memoryEnabled = io.github.mangi.eta.data.repository.AgentMemoryRepository.isEnabled()
-    val memoryContext = if (memoryEnabled) {
-        runCatching {
-            io.github.mangi.eta.agent.memory.AgentMemoryContextBuilder.build(
-                snapshot = io.github.mangi.eta.data.repository.AgentMemoryRepository.snapshot(),
-                contextWindow = config.knownContextWindow,
-            )
-        }.getOrElse { io.github.mangi.eta.agent.memory.AgentMemoryContext.DISABLED }
-    } else {
-        io.github.mangi.eta.agent.memory.AgentMemoryContext.DISABLED
-    }
-    val skillContext = runCatching {
-        SkillContext(
-            io.github.mangi.eta.agent.skill.SkillRuntime.createIndexService(context)
-                .listInstalledSkills()
-                .filter { io.github.mangi.eta.agent.skill.SkillCompatibilityChecker.evaluate(it).available },
-        )
-    }.getOrElse { SkillContext.EMPTY }
-    val system = AgentPromptBuilder.buildSystemMessages(
-        config = config,
-        skillContext = skillContext,
-        memoryContext = memoryContext,
-        rootAvailable = capabilities.rootAvailable,
-        customization = customization,
-    )
-    // 真实请求还会追加两样：MCP 工具、会话历史工具（conversation_history）。
-    // 少了它们预览会永远比实际少（上次 114 vs 115 就差分这一个会话工具）。
-    val additionalTools = runCatching {
-        org.json.JSONArray().also { tools ->
-            io.github.mangi.eta.agent.mcp.McpRunSnapshot.load().appendModelTools(tools)
-            tools.put(AgentConversationToolCatalog.schema())
-        }
-    }.getOrElse { org.json.JSONArray() }
-    val tools = AgentToolDirectory.build(
-        terminalTools = config.terminalTools,
-        browserTools = config.browserTools,
-        deviceDirectTools = config.deviceDirectTools,
-        deviceSensitiveReadTools = config.deviceSensitiveReadTools,
-        deviceSensitiveActionTools = config.deviceSensitiveActionTools,
-        skillGitHubDiscovery = true,
-        skillGitHubInstall = true,
-        memoryTools = memoryContext.enabled,
-        memoryWritable = true,
-        openVikingTools = if (memoryEnabled) runCatching {
-            val settings = io.github.mangi.eta.data.repository.OpenVikingSettingsRepository.settings()
-            val credential = io.github.mangi.eta.data.repository.OpenVikingSecretStore(context).credential(settings.secretRevision)
-            if (credential is io.github.mangi.eta.data.repository.OpenVikingCredentialState.Available)
-                io.github.mangi.eta.agent.model.AgentOpenVikingToolCatalog.allowedNames(settings) else emptySet()
-        }.getOrDefault(emptySet()) else emptySet(),
-        capabilities = capabilities,
-        localWebSearch = !config.usesHostedWebSearch,
-        policy = policy,
-        additionalTools = additionalTools,
-    )
-    EffectivePreview(system = system, tools = tools, model = config.model)
-}.getOrNull()
 
 internal fun formatPromptTime(timestamp: Long): String =
     if (timestamp <= 0L) "—" else SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
@@ -171,23 +83,49 @@ internal fun copyPromptText(context: Context, text: String) {
 }
 
 @Composable
-internal fun rememberContext(): Context = LocalContext.current
+internal fun segmentLabel(kind: SystemSegmentKind): String {
+    kind.editableSegment?.let { return editableSegmentLabel(it) }
+    return stringResource(
+        when (kind) {
+            SystemSegmentKind.REVIEW -> R.string.prompt_snapshot_segment_review
+            SystemSegmentKind.IDENTITY -> R.string.prompt_snapshot_segment_identity
+            SystemSegmentKind.CUSTOM_IDENTITY -> R.string.prompt_snapshot_segment_custom_identity
+            SystemSegmentKind.CUSTOM_PERSONA -> R.string.prompt_snapshot_segment_custom_persona
+            SystemSegmentKind.CUSTOM_INSTRUCTIONS -> R.string.prompt_snapshot_segment_custom_instructions
+            else -> R.string.prompt_snapshot_segment_other
+        },
+    )
+}
 
-/** system 段的中文标签：概览预览与快照详情共用一份，避免两处叫法不一致。 */
 @Composable
-internal fun segmentLabel(kind: SystemSegmentKind): String = stringResource(
-    when (kind) {
-        SystemSegmentKind.REVIEW -> R.string.prompt_snapshot_segment_review
-        SystemSegmentKind.IDENTITY -> R.string.prompt_snapshot_segment_identity
-        SystemSegmentKind.TERMINAL -> R.string.prompt_snapshot_segment_terminal
-        SystemSegmentKind.WEB -> R.string.prompt_snapshot_segment_web
-        SystemSegmentKind.MEMORY -> R.string.prompt_snapshot_segment_memory
-        SystemSegmentKind.SKILL -> R.string.prompt_snapshot_segment_skill
-        SystemSegmentKind.CUSTOM_IDENTITY -> R.string.prompt_snapshot_segment_custom_identity
-        SystemSegmentKind.CUSTOM_PERSONA -> R.string.prompt_snapshot_segment_custom_persona
-        SystemSegmentKind.CUSTOM_INSTRUCTIONS -> R.string.prompt_snapshot_segment_custom_instructions
-        SystemSegmentKind.BASE -> R.string.prompt_snapshot_segment_base
-        SystemSegmentKind.OTHER -> R.string.prompt_snapshot_segment_other
+internal fun snapshotSegmentLabel(segment: JSONObject): String {
+    val label = segmentLabel(AgentSnapshotAnalysis.classifySegment(segment))
+    return if (segment.optBoolean("overridden")) {
+        stringResource(R.string.prompt_snapshot_segment_overridden, label)
+    } else label
+}
+
+@Composable
+internal fun editableSegmentLabel(segment: SystemPromptSegment): String = stringResource(
+    when (segment) {
+        SystemPromptSegment.BASE -> R.string.prompt_segment_base
+        SystemPromptSegment.MODEL_IDENTITY -> R.string.prompt_segment_model_identity
+        SystemPromptSegment.CORE -> R.string.prompt_segment_core
+        SystemPromptSegment.ROOT_ACCESS -> R.string.prompt_segment_root_access
+        SystemPromptSegment.GUI_SCREEN -> R.string.prompt_segment_gui_screen
+        SystemPromptSegment.TERMINAL -> R.string.prompt_segment_terminal
+        SystemPromptSegment.TERMINAL_ENV -> R.string.prompt_segment_terminal_env
+        SystemPromptSegment.HOSTED_WEB_SEARCH -> R.string.prompt_segment_hosted_web_search
+        SystemPromptSegment.WEB -> R.string.prompt_segment_web
+        SystemPromptSegment.SUBAGENT -> R.string.prompt_segment_subagent
+        SystemPromptSegment.MEMORY -> R.string.prompt_segment_memory
+        SystemPromptSegment.MEMORY_SNAPSHOT -> R.string.prompt_segment_memory_snapshot
+        SystemPromptSegment.OPENVIKING -> R.string.prompt_segment_openviking
+        SystemPromptSegment.SKILLS_CATALOG -> R.string.prompt_segment_skills_catalog
+        SystemPromptSegment.SKILLS -> R.string.prompt_segment_skills
+        SystemPromptSegment.DEFERRED_TOOLS -> R.string.prompt_segment_deferred_tools
+        SystemPromptSegment.OPENVIKING_IDENTITY -> R.string.prompt_segment_openviking_identity
+        SystemPromptSegment.OPENVIKING_SOUL -> R.string.prompt_segment_openviking_soul
     },
 )
 
@@ -200,30 +138,65 @@ internal data class EffectiveSnapshot(
     val tools: JSONArray get() = json.optJSONArray("tools") ?: JSONArray()
     val model: String get() = json.optString("model")
     val at: Long get() = json.optLong("at")
-    val systemChars: Int
-        get() = (0 until system.length()).sumOf { system.optJSONObject(it)?.optInt("chars") ?: 0 }
+    val systemChars: Int get() = systemTextOf(system).length
     val toolsChars: Int
         get() = (0 until tools.length()).sumOf { tools.optJSONObject(it)?.optInt("chars") ?: 0 }
 }
 
-/**
- * 取最近一份「主对话」快照。
- *
- * 只读真实请求落盘的那份，避免预览自己重建一套口径（历史上反复出现 19/114/115 对不上）。
- */
-internal suspend fun loadLatestMainChatSnapshot(): EffectiveSnapshot? =
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        io.github.mangi.eta.agent.model.AgentRequestSnapshot.list().asSequence()
-            .take(16)
-            .firstNotNullOfOrNull { file ->
-                val json = io.github.mangi.eta.agent.model.AgentRequestSnapshot.read(file)
-                    ?: return@firstNotNullOfOrNull null
-                if (io.github.mangi.eta.agent.model.AgentSnapshotAnalysis.kindOf(json) ==
-                    io.github.mangi.eta.agent.model.SnapshotKind.CHAT
-                ) {
+internal data class PromptSnapshotLoad(val snapshot: EffectiveSnapshot?)
+
+@Volatile
+private var latestSnapshot: PromptSnapshotLoad? = null
+
+@Composable
+internal fun rememberPromptSnapshot(fileName: String? = null): PromptSnapshotLoad? {
+    val initial = latestSnapshot?.takeIf { fileName == null || it.snapshot?.file?.name == fileName }
+    return rememberPromptFileData(initial, fileName) {
+        if (fileName != null) {
+            PromptSnapshotLoad(AgentRequestSnapshot.list().firstOrNull { it.name == fileName }?.let { file ->
+                AgentRequestSnapshot.read(file)?.let { EffectiveSnapshot(file, it) }
+            })
+        } else {
+            PromptSnapshotLoad(AgentRequestSnapshot.list().firstNotNullOfOrNull { file ->
+                val json = AgentRequestSnapshot.read(file) ?: return@firstNotNullOfOrNull null
+                val kind = AgentSnapshotAnalysis.kindOf(json)
+                if (json.optString("purpose") == "CHAT" && (kind == SnapshotKind.CHAT || kind == SnapshotKind.CHAT_ONLY)) {
                     EffectiveSnapshot(file, json)
                 } else {
                     null
                 }
-            }
+            }).also { latestSnapshot = it }
+        }
     }
+}
+
+@Composable
+internal fun rememberPromptSnapshotExport(): (EffectiveSnapshot) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<EffectiveSnapshot?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val snapshot = pending
+        pending = null
+        if (uri == null || snapshot == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val exported = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                        it.write(snapshot.json.toString())
+                    } != null
+                }.getOrDefault(false)
+            }
+            val message = if (exported) R.string.prompt_snapshot_exported else R.string.prompt_snapshot_export_failed
+            toast(context, context.getString(message))
+        }
+    }
+    return { snapshot ->
+        pending = snapshot
+        launcher.launch(snapshot.file.name)
+    }
+}
+
+internal fun systemTextOf(system: JSONArray?): String =
+    (0 until (system?.length() ?: 0)).mapNotNull { system?.optJSONObject(it)?.optString("text") }
+        .joinToString(SYSTEM_PROMPT_SEPARATOR)

@@ -12,7 +12,7 @@ import io.github.mangi.eta.ui.components.RoleplayChatUi
 internal data class AgentChatUiState(
     val messages: List<AgentChatMessageUi>,
     val history: List<AgentModelClient.ConversationMessage> = emptyList(),
-    // 完整脱敏历史独立于模型投影；摘要替换 history 时不覆盖 journal。
+    // 完整历史独立于模型投影；摘要替换 history 时不覆盖 journal。
     val journal: List<AgentModelClient.ConversationMessage> = emptyList(),
     val input: String,
     val isStreaming: Boolean,

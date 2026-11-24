@@ -14,7 +14,9 @@ import io.github.mangi.eta.data.repository.WebToolsCredentialsUnavailable
 import io.github.mangi.eta.data.repository.WebToolsSettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class WebToolsValidationFailure(val userMessage: String) : IllegalArgumentException(userMessage)
 
@@ -76,7 +78,7 @@ internal class WebToolsSettingsStore(
             try {
                 val latestProviderDeepSeek = WebToolsSettingsRepository.deepSeekProviderCredentials() != null
                 hasProviderDeepSeekKey = latestProviderDeepSeek
-                validateWebToolsSettings(config, secrets, latestProviderDeepSeek)
+                withContext(Dispatchers.Default) { validateWebToolsSettings(config, secrets, latestProviderDeepSeek) }
                 WebToolsSettingsRepository.saveCredentials(context, secrets)
                 WebToolsSettingsRepository.save(config)
                 message = context.getString(

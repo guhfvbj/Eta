@@ -1,6 +1,5 @@
 package io.github.mangi.eta.agent.model
 
-import io.github.mangi.eta.agent.mcp.McpDeferredGroup
 import io.github.mangi.eta.agent.runtime.SteeringMessage
 import io.github.mangi.eta.agent.runtime.AgentRuntimeWire
 import io.github.mangi.eta.agent.runtime.AgentEvent
@@ -34,7 +33,6 @@ internal class AgentLoop(
     private val runController: AgentRunController,
     private val traceFormatter: AgentTraceFormatter,
     private val onEvent: (AgentEvent) -> Unit,
-    private val toolsForRound: (() -> JSONArray)? = null,
     private val modelRetry: AgentModelRetry = AgentModelRetry(),
     private val sessionId: String = java.util.UUID.randomUUID().toString(),
     private val transcript: JSONArray = JSONArray(),
@@ -46,15 +44,15 @@ internal class AgentLoop(
     private val roleplayContext: RoleplayRunContext? = null,
     initialSupplementIndex: Int = 0,
     private val systemCountProvider: () -> Int = { systemCount },
-    private val dynamicMcpGroupsProvider: () -> List<McpDeferredGroup> = { emptyList() },
+    private val dynamicToolGroups: List<AgentToolGroup> = emptyList(),
     private val maxToolRounds: Int? = null,
     initialTokenBaseline: AgentContextTokenBaseline? = null,
     private val requestContext: AgentRequestContext? = null,
+    private val omittedSystemSegments: Set<String>? = null,
 ) {
     data class Result(
         val content: String,
         val reasoningContent: String,
-        val sensitiveToolCallIds: Set<String>,
     )
 
     private data class ToolOutcome(
@@ -64,25 +62,25 @@ internal class AgentLoop(
 
     private var availableToolNames = emptySet<String>()
     private val accumulatedReasoning = StringBuilder()
-    private val sensitiveToolCallIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val toolBatchLock = Any()
     private var pendingToolImageMessage: JSONObject? = null
     private val turnMetrics = TurnMetricsAccumulator()
     private val readRepeatGuard = AgentReadRepeatGuard()
-    private var precedingTools: JSONArray? = null
+    private fun projectMessages(source: JSONArray): JSONArray =
+        AssistantScreenContextProjection.project(roleplayContext?.projectMessages(source) ?: source)
+
     private val context = AgentContextSession(
         config, messages, systemCount, operationId, provider, runController,
-        { sensitiveToolCallIds }, onEvent, onContextSnapshot, {
-            AgentToolBatchRecovery.completeInterrupted(AgentConversationCodec.transcript(transcript, 0, sensitiveToolCallIds)).size
+        onEvent, onContextSnapshot, {
+            AgentToolBatchRecovery.completeInterrupted(AgentConversationCodec.transcript(transcript, 0)).size
         },
         roleplay = roleplayContext != null,
         systemCountProvider = systemCountProvider,
-        dynamicMcpGroupsProvider = dynamicMcpGroupsProvider,
+        dynamicToolGroups = dynamicToolGroups,
         initialTokenBaseline = initialTokenBaseline,
-        requestProjection = { AssistantScreenContextProjection.project(roleplayContext?.projectMessages(it) ?: it) },
-        mainToolsProvider = { precedingTools ?: tools },
+        requestProjection = ::projectMessages,
+        mainToolsProvider = { tools },
         mainSessionId = sessionId,
-        messageProjector = { source -> roleplayContext?.projectMessages(source) ?: source },
         enableCacheReuse = true,
     )
     private var supplementIndex = initialSupplementIndex
@@ -100,18 +98,16 @@ internal class AgentLoop(
 
     private fun publishTranscript() {
         if (publishedTranscriptSize == transcript.length()) return
-        onTranscript(AgentConversationCodec.transcript(transcript, 0, sensitiveToolCallIds))
+        onTranscript(AgentConversationCodec.transcript(transcript, 0))
         publishedTranscriptSize = transcript.length()
     }
 
     fun compactOnly(): Result {
         context.compact(force = true)
-        return Result("", "", emptySet())
+        return Result("", "")
     }
 
     fun reasoningSnapshot(): String = accumulatedReasoning.toString().trim()
-
-    fun sensitiveToolCallIdsSnapshot(): Set<String> = sensitiveToolCallIds.toSet()
 
     fun run(): Result {
         var round = 1
@@ -125,15 +121,7 @@ internal class AgentLoop(
             }
             if (purpose.allowsTools) appendPendingSteeringMessage()
 
-            // 带签名的工具链沿用发出调用时的请求前缀，工具链完成后再刷新目录。
-            val roundTools = if (SignedToolContext.hasPendingResponse(messages)) {
-                precedingTools ?: tools
-            } else if (purpose.allowsTools) {
-                toolsForRound?.invoke() ?: tools
-            } else {
-                JSONArray()
-            }
-            precedingTools = roundTools
+            val roundTools = if (purpose.allowsTools) tools else JSONArray()
             availableToolNames = (0 until roundTools.length()).mapNotNullTo(mutableSetOf()) { index ->
                 roundTools.optJSONObject(index)?.optJSONObject("function")?.optString("name")
             }
@@ -143,9 +131,7 @@ internal class AgentLoop(
             if (purpose.allowsTools) context.compact()
             if (roleplayContext == null) requestContext?.prepare(messages)
             context.captureRequest()
-            val requestMessages = AssistantScreenContextProjection.project(
-                roleplayContext?.projectMessages(messages) ?: messages,
-            )
+            val requestMessages = projectMessages(messages)
             var roundInputTokens: Int? = null
             var roundUsage: AgentTokenUsage? = null
             var stepStartedAtMs = monotonicNowMs()
@@ -157,7 +143,10 @@ internal class AgentLoop(
             val completedRound = try {
                 modelRetry.complete(
                     initialRound = round,
-                    request = ProviderRequest(config, requestMessages, roundTools, sessionId, purpose),
+                    request = ProviderRequest(
+                        config, requestMessages, roundTools, sessionId, purpose,
+                        omittedSystemSegments = omittedSystemSegments,
+                    ),
                     provider = provider,
                     controller = runController,
                     onEvent = { event ->
@@ -260,7 +249,7 @@ internal class AgentLoop(
                     round = round,
                     contentChars = assistantMessage.optString("content").length,
                     reasoningContent = assistantReasoning,
-                    toolNames = toolCalls.map { it.name },
+                    toolNames = toolCalls.map { AgentToolGroupCatalog.target(it)?.name ?: it.name },
                 )
             )
             val accumulatedUsage = turnMetrics.recordStep(
@@ -284,7 +273,8 @@ internal class AgentLoop(
                 outcomes.forEachIndexed { index, outcome ->
                     // Observe once in source order after parallel results are complete.
                     // Enrich only the new model projection; keep the raw journal intact.
-                    val observed = readRepeatGuard.observe(outcome.call.name, outcome.result)
+                    val name = AgentToolGroupCatalog.target(outcome.call)?.name ?: outcome.call.name
+                    val observed = readRepeatGuard.observe(name, outcome.result)
                     messages.put(resultStart + index, AgentConversationCodec.toolResultMessage(outcome.call, observed))
                 }
                 appendToolImages(round, outcomes)
@@ -312,7 +302,6 @@ internal class AgentLoop(
             return Result(
                 content = content,
                 reasoningContent = reasoningSnapshot(),
-                sensitiveToolCallIds = sensitiveToolCallIds.toSet(),
             )
         }
     }
@@ -403,6 +392,10 @@ internal class AgentLoop(
         }
 
         val outcomes = mutableListOf<ToolOutcome>()
+        fun effectiveName(call: AgentModelClient.ToolCall): String =
+            AgentToolGroupCatalog.target(call)?.name ?: call.name
+        fun isParallelRead(call: AgentModelClient.ToolCall): Boolean =
+            call.name in availableToolNames && effectiveName(call) in PARALLEL_READ_TOOLS
         var index = 0
         while (index < toolCalls.size) {
             val current = toolCalls[index]
@@ -421,13 +414,14 @@ internal class AgentLoop(
                 } else {
                     outcomes += executeParallelTools(round, parallelBatch)
                 }
-            } else if (allowParallel && current.name in PARALLEL_READ_TOOLS && current.name in availableToolNames) {
+            } else if (allowParallel && isParallelRead(current)) {
                 val batch = mutableListOf<AgentModelClient.ToolCall>()
                 // Repeated time/location snapshots retain source order (including steering
                 // between snapshots); a snapshot may still share a batch with other reads.
                 while (index < toolCalls.size && batch.size < 4 &&
-                    toolCalls[index].name in PARALLEL_READ_TOOLS && toolCalls[index].name in availableToolNames &&
-                    (toolCalls[index].name != "get_current_context" || batch.none { it.name == "get_current_context" })) {
+                    isParallelRead(toolCalls[index]) &&
+                    (effectiveName(toolCalls[index]) != "get_current_context" ||
+                        batch.none { effectiveName(it) == "get_current_context" })) {
                     batch += toolCalls[index++].copy(round = round)
                 }
                 outcomes += if (batch.size == 1) listOf(executeTool(round, batch.single())) else executeParallelTools(round, batch)
@@ -460,14 +454,15 @@ internal class AgentLoop(
         runController.throwIfCancelled()
         calls.forEach { toolCall ->
             runController.throwIfCancelled()
+            val displayedCall = AgentToolGroupCatalog.target(toolCall) ?: toolCall
             synchronized(toolBatchLock) {
                 onEvent(
                     AgentEvent.ToolStarted(
                         round = round,
                         toolCallId = toolCall.id,
-                        name = toolCall.name,
-                        argsPreview = traceFormatter.summarizeArguments(toolCall),
-                        command = traceFormatter.displayCommand(toolCall),
+                        name = displayedCall.name,
+                        argsPreview = traceFormatter.summarizeArguments(displayedCall),
+                        command = traceFormatter.displayCommand(displayedCall),
                     ),
                 )
             }
@@ -493,10 +488,7 @@ internal class AgentLoop(
                             val (outcome, elapsedMs) = tasks[index].await()
                             runController.throwIfCancelled()
                             // Only execution runs in workers. Keep terminal UI events,
-                            // metrics, sensitive IDs and checkpoint callbacks on this thread.
-                            if (outcome.result.sensitive || AgentSensitiveToolPolicy.isSensitive(outcome.call.name)) {
-                                sensitiveToolCallIds += outcome.call.id
-                            }
+                            // metrics and checkpoint callbacks on this thread.
                             turnMetrics.recordToolMs(elapsedMs)
                             emitToolFinished(round, outcome.call, outcome.result)
                             ordered[index] = outcome
@@ -544,13 +536,14 @@ internal class AgentLoop(
             )
         }
         val roundCall = if (toolCall.round == round) toolCall else toolCall.copy(round = round)
+        val displayedCall = AgentToolGroupCatalog.target(roundCall) ?: roundCall
         onEvent(
             AgentEvent.ToolStarted(
                 round = round,
                 toolCallId = roundCall.id,
-                name = roundCall.name,
-                argsPreview = traceFormatter.summarizeArguments(roundCall),
-                command = traceFormatter.displayCommand(roundCall),
+                name = displayedCall.name,
+                argsPreview = traceFormatter.summarizeArguments(displayedCall),
+                command = traceFormatter.displayCommand(displayedCall),
             )
         )
 
@@ -568,9 +561,6 @@ internal class AgentLoop(
             )
         }
         turnMetrics.recordToolMs((monotonicNowMs() - toolStartMs).coerceAtLeast(0L))
-        if (result.sensitive || AgentSensitiveToolPolicy.isSensitive(roundCall.name)) {
-            sensitiveToolCallIds += roundCall.id
-        }
 
         emitToolFinished(round, roundCall, result)
         return ToolOutcome(roundCall, result)
@@ -597,9 +587,7 @@ internal class AgentLoop(
                 .put("code", code)
                 .put("message", message)
                 .toString(),
-            sensitive = AgentSensitiveToolPolicy.isSensitive(toolCall.name),
         )
-        if (result.sensitive) sensitiveToolCallIds += toolCall.id
         emitToolFinished(round, toolCall, result)
         return ToolOutcome(toolCall, result)
     }
@@ -611,12 +599,13 @@ internal class AgentLoop(
     ) {
         appendMessage(AgentConversationCodec.toolResultMessage(toolCall, result))
         publishTranscript()
+        val displayedName = AgentToolGroupCatalog.target(toolCall)?.name ?: toolCall.name
         onEvent(
             AgentEvent.ToolFinished(
                 round = round,
                 toolCallId = toolCall.id,
-                name = toolCall.name,
-                resultSummary = traceFormatter.summarizeResult(toolCall.name, result),
+                name = displayedName,
+                resultSummary = traceFormatter.summarizeResult(displayedName, result),
                 imageCount = result.images.size,
                 imageBytes = result.images.sumOf { it.bytes },
                 success = traceFormatter.isSuccessResult(result),

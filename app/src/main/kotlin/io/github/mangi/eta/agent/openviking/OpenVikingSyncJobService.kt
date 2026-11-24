@@ -34,7 +34,8 @@ internal class OpenVikingSyncJobService : JobService() {
                 val settings = OpenVikingSettingsRepository.settings()
                 val connection = settings.connectionId()
                 if (!settings.enabled || connection == null || connection != params.extras.getString("connection") ||
-                    !AgentMemoryRepository.isEnabled() || !OpenVikingSyncScheduler.networkAllowed(this@OpenVikingSyncJobService)) return@runBlocking
+                    !AgentMemoryRepository.isEnabled() ||
+                    !OpenVikingSyncScheduler.networkAllowed(this@OpenVikingSyncJobService, settings.allowMeteredSync)) return@runBlocking
                 val secrets = OpenVikingSecretStore(this@OpenVikingSyncJobService)
                 val credential = secrets.credential(settings.secretRevision) as? OpenVikingCredentialState.Available ?: return@runBlocking
                 val client = OpenVikingHttpClient(settings.baseUrl, credential.apiKey, settings.actorPeer,
@@ -43,8 +44,11 @@ internal class OpenVikingSyncJobService : JobService() {
                 val guarded = object : OpenVikingSyncApi {
                     private fun check() = runBlocking {
                         val current = OpenVikingSettingsRepository.settings()
-                        if (stopped.get() || !current.enabled || current.connectionId() != connection || !AgentMemoryRepository.isEnabled() ||
-                            !OpenVikingSyncScheduler.networkAllowed(this@OpenVikingSyncJobService)) throw OpenVikingApiException(OpenVikingErrorCode.CANCELLED)
+                        if (stopped.get() || !current.enabled || current.connectionId() != connection ||
+                            !AgentMemoryRepository.isEnabled() ||
+                            !OpenVikingSyncScheduler.networkAllowed(this@OpenVikingSyncJobService, current.allowMeteredSync)) {
+                            throw OpenVikingApiException(OpenVikingErrorCode.CANCELLED)
+                        }
                     }
                     override fun createSession(request: CreateSessionRequest) { check(); client.createSession(request) }
                     override fun addMessages(sessionId: String, request: BatchAddMessageRequest) { check(); client.addMessages(sessionId, request) }

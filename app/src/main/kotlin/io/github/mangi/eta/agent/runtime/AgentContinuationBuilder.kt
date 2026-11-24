@@ -16,7 +16,7 @@ internal object AgentContinuationBuilder {
         val uiPayload = request.handoff?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
             ?.let { AgentUiHandoffPayload.from(it.payload) }
         val baseHistory = response.contextSnapshot?.messages ?: (request.history +
-            AgentModelClient.buildUserHistoryMessage(request.prompt, request.images).copy(
+            AgentModelClient.buildUserHistoryMessage(request.prompt, request.images, request.assistantScreenContext).copy(
                 messageId = uiPayload?.promptMessageId(request.runId) ?: "user-${request.runId}",
             ) +
             response.transcript)
@@ -45,6 +45,7 @@ internal object AgentContinuationBuilder {
             modelSessionId = request.effectiveModelSessionId,
             prompt = supplement,
             images = emptyList(),
+            assistantScreenContext = "",
             history = baseHistory,
             handoff = handoff,
         )
@@ -62,7 +63,7 @@ internal object AgentContinuationBuilder {
         val previous = request.handoff?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
             ?.let { AgentUiHandoffPayload.from(it.payload) }
         val history = base.snapshot?.messages ?: (request.history +
-            AgentModelClient.buildUserHistoryMessage(request.prompt, request.images).copy(
+            AgentModelClient.buildUserHistoryMessage(request.prompt, request.images, request.assistantScreenContext).copy(
                 messageId = previous?.promptMessageId(base.runId) ?: "user-${base.runId}",
             ) + base.transcript)
         val payload = AgentUiHandoffPayload(
@@ -75,7 +76,8 @@ internal object AgentContinuationBuilder {
         )
         return request.copy(
             runId = newRunId, operation = AgentRuntimeWire.OP_CHAT, rewriteTargetMessageId = null,
-            modelSessionId = request.effectiveModelSessionId, prompt = notice, images = emptyList(), history = history,
+            modelSessionId = request.effectiveModelSessionId, prompt = notice, images = emptyList(),
+            assistantScreenContext = "", history = history,
             handoff = AgentRuntimeWire.EntryHandoff(newRunId, AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE,
                 payload.toJson(), dismissEntrySurfaceOnForegroundOperation = false),
         )

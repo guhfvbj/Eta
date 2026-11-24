@@ -1,78 +1,77 @@
 package io.github.mangi.eta.agent.prompt
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PromptCustomizationTest {
+    @Test
+    fun editsKeepEmptyOverridesAndRestoringDefaultRemovesOnlyThatSegment() {
+        val segment = SystemPromptDefault(SystemPromptSegment.CORE, "core")
+        val overrides = mapOf("terminal" to "inactive edit")
+        val cleared = segment.updateOverride(overrides, "")
+        assertEquals(mapOf("terminal" to "inactive edit", "core" to ""), cleared)
+        assertEquals("core", segment.updateOverride(cleared, segment.text)["core"])
+        assertEquals(overrides, segment.updateOverride(cleared, null))
+        val blankBase = SystemPromptDefault(SystemPromptSegment.BASE, "")
+        assertEquals("", blankBase.updateOverride(overrides, "")["base"])
+    }
 
     @Test
-    fun versionIncrementsOnlyWhenContentChanges() {
+    fun onlyChangedTextCreatesAnEditVersion() {
         val empty = PromptCustomization()
-        val edited = empty.edit(baseSystemPrompt = "你是测试助手")
-        assertEquals(1, edited.version)
-
-        val sameContent = edited.edit(baseSystemPrompt = "你是测试助手")
-        assertEquals("内容没变不应该升版本", 1, sameContent.version)
-
-        val enabledOnly = edited.edit(enabled = true)
-        assertEquals("只改开关不应该升版本", 1, enabledOnly.version)
-
-        val nextContent = enabledOnly.edit(appendInstructions = "回答简短")
-        assertEquals(2, nextContent.version)
+        val overrides = linkedMapOf("base" to "identity", "terminal" to "")
+        val first = empty.edit(segmentOverrides = overrides, now = 1L)
+        assertEquals(1, first.version)
+        assertEquals(empty.segmentOverrides, first.history.single().segmentOverrides)
+        val reordered = first.edit(enabled = true, segmentOverrides = overrides.toList().reversed().toMap(), now = 2L)
+        assertEquals(first.revision, reordered.revision)
+        assertEquals(first.version, reordered.version)
+        assertEquals(first.history, reordered.history)
+        assertEquals("", reordered.overrideFor(SystemPromptSegment.TERMINAL))
+        assertEquals(null, first.overrideFor(SystemPromptSegment.TERMINAL))
+        assertNotEquals(first.revision, reordered.edit(segmentOverrides = emptyMap()).revision)
     }
 
     @Test
-    fun revisionFollowsContent() {
-        val first = PromptCustomization().edit(baseSystemPrompt = "A")
-        val second = first.edit(baseSystemPrompt = "B")
-        assertEquals(PromptCustomization.REVISION_LENGTH, first.revision.length)
-        assertNotEquals(first.revision, second.revision)
-        assertEquals("同一内容哈希稳定", first.revision, first.copy(version = 9).revision)
+    fun historyRoundTripsAndRestorePreservesDisabledAndEmptyStates() {
+        val first = PromptCustomization().edit(segmentOverrides = mapOf("base" to "A", "core" to ""), now = 10L)
+        val second = first.edit(enabled = true, segmentOverrides = mapOf("base" to "B"), now = 20L)
+        val persisted = PromptCustomization.decode(second.toJson().toString())
+        assertEquals(second, persisted)
+        val restored = persisted.restore(persisted.history.first(), now = 30L)
+        assertEquals(3, restored.version)
+        assertEquals(first.segmentOverrides, restored.segmentOverrides)
+        assertFalse(restored.enabled)
+        assertTrue(restored.matches(persisted.history.first()))
+        assertEquals(restored, restored.restore(persisted.history.first()))
+        val reset = restored.resetToDefault(now = 40L)
+        assertEquals(PromptCustomization(updatedAt = 40L), reset)
     }
 
     @Test
-    fun historyIsCappedAndRestoreKeepsVersionMovingForward() {
+    fun retainsOnlyRecentHistoryAndClearingHistoryKeepsCurrentOverrides() {
         var profile = PromptCustomization()
-        repeat(7) { index -> profile = profile.edit(baseSystemPrompt = "v$index") }
-        assertEquals(PromptCustomization.HISTORY_LIMIT, profile.history.size)
-        assertEquals(7, profile.version)
-
-        val oldest = profile.history.last()
-        val restored = profile.restore(oldest)
-        assertEquals("回滚后版本号继续向前", 8, restored.version)
-        assertEquals(oldest.baseSystemPrompt, restored.baseSystemPrompt)
+        repeat(7) { index -> profile = profile.edit(segmentOverrides = mapOf("base" to "v$index")) }
+        assertEquals(listOf(6, 5, 4, 3, 2), profile.history.map { it.version })
+        val cleared = profile.clearHistory()
+        assertEquals(0, cleared.version)
+        assertTrue(cleared.history.isEmpty())
+        assertEquals(profile.segmentOverrides, cleared.segmentOverrides)
     }
 
     @Test
-    fun jsonRoundTripKeepsEveryField() {
-        val profile = PromptCustomization()
-            .edit(
-                enabled = true,
-                mode = PromptCustomizationMode.REPLACE,
-                baseSystemPrompt = "身份",
-                personaName = "小满",
-                personaStyle = "简洁",
-                appendInstructions = "不要编造",
-            )
-        val decoded = PromptCustomization.decode(profile.toJson().toString())
-        assertEquals(profile, decoded)
-        assertEquals(profile.revision, decoded.revision)
-        assertEquals(profile.history.size, decoded.history.size)
-    }
-
-    @Test
-    fun activeRequiresEnabledAndContent() {
-        val content = PromptCustomization().edit(baseSystemPrompt = "身份")
-        assertTrue("默认未启用时不生效", !content.active)
-        assertTrue(content.edit(enabled = true).active)
-        assertTrue("空内容即使启用也不生效", !PromptCustomization(enabled = true).active)
-    }
-
-    @Test
-    fun brokenJsonFallsBackToDefaults() {
-        val decoded = PromptCustomization.decode("{not json")
-        assertEquals(PromptCustomization(), decoded)
+    fun legacyBaseMigratesInCurrentProfileAndHistory() {
+        val legacy = """{"enabled":true,"mode":"unknown","base":"旧身份","tool_mode":{},"allowed_tools":0,"history":[{"base_system_prompt":"old"}]}"""
+        val profile = PromptCustomization.decode(legacy)
+        assertEquals(mapOf("base" to "旧身份"), profile.segmentOverrides)
+        assertEquals(mapOf("base" to "old"), profile.history.single().segmentOverrides)
+        val explicit = PromptCustomization.fromJson(JSONObject(legacy).put("segment_overrides", JSONObject().put("base", "")))
+        assertEquals(mapOf("base" to ""), explicit.segmentOverrides)
+        assertTrue(PromptCustomization.decode("""{"base":" "}""").segmentOverrides.isEmpty())
+        assertFalse(profile.toJson().has("mode"))
     }
 }

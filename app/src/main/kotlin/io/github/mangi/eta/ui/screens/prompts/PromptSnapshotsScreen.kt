@@ -16,7 +16,8 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,11 @@ import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
 import io.github.mangi.eta.ui.components.EtaPreferenceIcon
 import io.github.mangi.eta.ui.components.EtaScaffoldPage as MiuixScaffoldPage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -61,32 +67,41 @@ internal fun PromptSnapshotsScreen(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    var files by remember { mutableStateOf(AgentRequestSnapshot.list()) }
-    var baseName by remember { mutableStateOf(AgentRequestSnapshot.baseName()) }
+    val scope = rememberCoroutineScope()
+    val (initialFiles, initialBase, initialRetain) = rememberPromptPageData {
+        Triple(AgentRequestSnapshot.list(), AgentRequestSnapshot.baseName(), AgentRequestSnapshot.retainLimit())
+    }
+    var files by remember(initialFiles) { mutableStateOf(initialFiles) }
+    var baseName by remember(initialBase) { mutableStateOf(initialBase) }
     var confirmClear by remember { mutableStateOf(false) }
     var showBasePicker by remember { mutableStateOf(false) }
     var showCleanup by remember { mutableStateOf(false) }
-    var retain by remember { mutableStateOf(AgentRequestSnapshot.retainLimit()) }
+    var retain by remember(initialRetain) { mutableStateOf(initialRetain) }
     var sliderDraft by remember { mutableStateOf(retain.toFloat()) }
     var manualInput by remember { mutableStateOf(retain.toString()) }
-    // 从详情页"设为基准"返回时，本页可能没被重建，remember 里的旧值会让标题仍显示未选择。
-    LaunchedEffect(Unit) {
-        baseName = AgentRequestSnapshot.baseName()
-        files = AgentRequestSnapshot.list()
-    }
+    val writes = remember { Mutex() }
     fun applyRetain(value: Int) {
         val next = value.coerceIn(MIN_RETAIN, MAX_RETAIN)
-        AgentRequestSnapshot.setRetainLimit(next)
         retain = next
         sliderDraft = next.toFloat()
         manualInput = next.toString()
-        files = AgentRequestSnapshot.list()
-        // 目录读不到时（初始化缺失、权限异常、刚清空）不要把用户选的基准静默清掉：
-        // 之前 list() 恒为空会导致每次进页面都把基准擦除，看起来像"选了没生效"。
-        val selectedBase = AgentRequestSnapshot.baseName()
-        if (files.isNotEmpty() && selectedBase != null && files.none { it.name == selectedBase }) {
-            AgentRequestSnapshot.setBase(null)
-            baseName = null
+        scope.launch {
+            writes.withLock {
+                val (updated, base) = withContext(Dispatchers.IO) {
+                    AgentRequestSnapshot.setRetainLimit(next)
+                    val files = AgentRequestSnapshot.list()
+                    val selected = AgentRequestSnapshot.baseName()
+                    val base = if (selected != null && files.none { it.name == selected }) {
+                        AgentRequestSnapshot.setBase(null)
+                        null
+                    } else {
+                        selected
+                    }
+                    files to base
+                }
+                files = updated
+                baseName = base
+            }
         }
     }
 
@@ -100,7 +115,11 @@ internal fun PromptSnapshotsScreen(
                     title = stringResource(R.string.prompt_snapshot_refresh),
                     summary = stringResource(R.string.prompt_snapshot_hint),
                     startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Refresh, tint = EtaPreferenceColors.Blue) },
-                    onClick = { files = AgentRequestSnapshot.list() },
+                    onClick = {
+                        scope.launch {
+                            files = withContext(Dispatchers.IO) { AgentRequestSnapshot.list() }
+                        }
+                    },
                 )
                 EtaPreferenceDivider(hasLeading = true)
                 // 点这一行弹窗挑基准：不再就地铺一长串列表。
@@ -116,7 +135,7 @@ internal fun PromptSnapshotsScreen(
                 )
                 EtaPreferenceDivider(hasLeading = true)
                 EtaExpandPreference(
-expanded = showCleanup,
+                    expanded = showCleanup,
                     title = stringResource(R.string.prompt_snapshot_manage),
                     summary = stringResource(R.string.prompt_snapshot_manage_summary, files.size, retain),
                     startAction = { EtaPreferenceIcon(icon = Icons.Rounded.DeleteSweep, tint = EtaPreferenceColors.Orange) },
@@ -180,14 +199,21 @@ expanded = showCleanup,
                     EtaActionPreference(
                         title = stringResource(R.string.prompt_snapshot_prune_now),
                         onClick = {
-                            AgentRequestSnapshot.setRetainLimit(retain)
-                            files = AgentRequestSnapshot.list()
-                            toast(context, resources.getString(R.string.prompt_snapshot_kept, retain))
+                            val limit = retain
+                            scope.launch {
+                                writes.withLock {
+                                    files = withContext(Dispatchers.IO) {
+                                        AgentRequestSnapshot.setRetainLimit(limit)
+                                        AgentRequestSnapshot.list()
+                                    }
+                                    toast(context, resources.getString(R.string.prompt_snapshot_kept, limit))
+                                }
+                            }
                         },
                     )
                     EtaPreferenceDivider(hasLeading = true)
                     EtaActionPreference(
-tone = EtaActionTone.Danger,
+                        tone = EtaActionTone.Danger,
                         title = stringResource(
                             if (confirmClear) R.string.prompt_snapshot_clear_confirm
                             else R.string.prompt_snapshot_clear_all,
@@ -197,11 +223,16 @@ tone = EtaActionTone.Danger,
                                 confirmClear = true
                             } else {
                                 confirmClear = false
-                                val removed = AgentRequestSnapshot.clearAll()
-                                AgentRequestSnapshot.setBase(null)
-                                baseName = null
-                                files = emptyList()
-                                toast(context, resources.getString(R.string.prompt_snapshot_cleared, removed))
+                                scope.launch {
+                                    writes.withLock {
+                                        val removed = withContext(Dispatchers.IO) {
+                                            AgentRequestSnapshot.clearAll().also { AgentRequestSnapshot.setBase(null) }
+                                        }
+                                        baseName = null
+                                        files = emptyList()
+                                        toast(context, resources.getString(R.string.prompt_snapshot_cleared, removed))
+                                    }
+                                }
                             }
                         },
                     )
@@ -228,24 +259,29 @@ tone = EtaActionTone.Danger,
 
         items(files.size, key = { index -> files[index].name }) { index ->
             val file = files[index]
-            val json = remember(file.name) { AgentRequestSnapshot.read(file) }
-            val counts = json?.optJSONObject("counts")
+            val row by produceState<SnapshotRowSummary?>(null, file) {
+                value = withContext(Dispatchers.IO) {
+                    val json = AgentRequestSnapshot.read(file)
+                    val counts = json?.optJSONObject("counts")
+                    SnapshotRowSummary(
+                        at = json?.optLong("at") ?: 0L,
+                        kind = json?.let(AgentSnapshotAnalysis::kindOf),
+                        segments = counts?.optInt("system") ?: 0,
+                        systemChars = counts?.optInt("system_chars") ?: 0,
+                        tools = counts?.optInt("tools") ?: 0,
+                        kib = (file.length() / 1024).coerceAtLeast(1),
+                    )
+                }
+            }
             val isBase = file.name == baseName
-            val kind = json?.let(AgentSnapshotAnalysis::kindOf)
             EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
                 EtaArrowPreference(
-                    title = stringResource(
-                        R.string.prompt_snapshot_row_title,
-                        formatPromptTime(json?.optLong("at") ?: 0L),
-                        kindLabel(kind),
-                    ),
-                    summary = stringResource(
-                        R.string.prompt_snapshot_row_summary,
-                        counts?.optInt("system") ?: 0,
-                        counts?.optInt("system_chars") ?: 0,
-                        counts?.optInt("tools") ?: 0,
-                        (file.length() / 1024).coerceAtLeast(1),
-                    ),
+                    title = row?.let {
+                        stringResource(R.string.prompt_snapshot_row_title, formatPromptTime(it.at), kindLabel(it.kind))
+                    } ?: file.name,
+                    summary = row?.let {
+                        stringResource(R.string.prompt_snapshot_row_summary, it.segments, it.systemChars, it.tools, it.kib)
+                    },
                     startAction = {
                         EtaPreferenceIcon(
                             icon = Icons.Rounded.Description,
@@ -272,9 +308,13 @@ tone = EtaActionTone.Danger,
             files = files,
             baseName = baseName,
             onPick = { name ->
-                AgentRequestSnapshot.setBase(name)
-                baseName = name
                 showBasePicker = false
+                scope.launch {
+                    writes.withLock {
+                        withContext(Dispatchers.IO) { AgentRequestSnapshot.setBase(name) }
+                        baseName = name
+                    }
+                }
             },
             onDismiss = { showBasePicker = false },
         )
@@ -362,3 +402,12 @@ private fun BasePickerDialog(
         }
     }
 }
+
+private data class SnapshotRowSummary(
+    val at: Long,
+    val kind: SnapshotKind?,
+    val segments: Int,
+    val systemChars: Int,
+    val tools: Int,
+    val kib: Long,
+)

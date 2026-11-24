@@ -13,12 +13,17 @@ import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.ui.model.AgentMemoryUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import io.github.mangi.eta.data.datastore.SettingsDataStore
+import io.github.mangi.eta.data.model.OpenVikingLocalStatus
 import io.github.mangi.eta.data.repository.OpenVikingCredentialState
 import io.github.mangi.eta.data.repository.OpenVikingSecretStore
 import io.github.mangi.eta.data.repository.OpenVikingSettingsRepository
@@ -32,37 +37,50 @@ internal class AgentMemoryStore(
     private val appContext = context.applicationContext
 
     private var hasLoadedOnce = false
+    private var refreshJob: Job? = null
+    private var draftSizeJob: Job? = null
 
     var memoryState by mutableStateOf(AgentMemoryUiState())
         private set
 
-    init {
-        scope.launch {
-            try {
-                combine(OpenVikingSettingsRepository.settingsFlow(), SettingsDataStore.settingsFlow()) { ov, general ->
-                    ov to general.memoryEnabled
-                }.collectLatest { (settings, parentEnabled) ->
-                    val available = withContext(Dispatchers.IO) {
+    suspend fun observeOpenViking() {
+        try {
+            combine(OpenVikingSettingsRepository.settingsFlow(), SettingsDataStore.settingsFlow()) { settings, general ->
+                settings to general.memoryEnabled
+            }.distinctUntilChanged().collectLatest { (settings, parentEnabled) ->
+                val (available, connection) = withContext(Dispatchers.IO) {
+                    val available = settings.enabled &&
                         OpenVikingSecretStore(appContext).credential(settings.secretRevision) is OpenVikingCredentialState.Available
-                    }
-                    OpenVikingSettingsRepository.statusFlow(appContext, runCatching { settings.connectionId() }.getOrNull()).collectLatest { status ->
-                        withContext(Dispatchers.Main) {
-                            memoryState = memoryState.copy(openVikingSummary = openVikingSummaryText(appContext, settings, status, available, parentEnabled))
-                        }
-                    }
+                    val connection = runCatching { settings.validate(); settings.connectionId() }.getOrNull()
+                    available to connection
                 }
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                // Memory.md editing remains available even when the optional status store cannot load.
+                val active = parentEnabled && settings.enabled && available && connection != null
+                fun publishStatus(status: OpenVikingLocalStatus) {
+                    memoryState = memoryState.copy(
+                        openVikingSummary = openVikingSummaryText(appContext, settings, status, available, parentEnabled),
+                        openVikingActive = active,
+                    )
+                }
+                publishStatus(OpenVikingLocalStatus())
+                if (active) {
+                    flow {
+                        OpenVikingSettingsRepository.statusFlow(appContext, connection).collect { emit(it) }
+                    }.flowOn(Dispatchers.IO).collect(::publishStatus)
+                }
             }
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            // Keep the local editor usable if the optional status store cannot load.
         }
     }
 
     fun refreshMemory() {
+        if (memoryState.isSaving) return
+        refreshJob?.cancel()
         if (!hasLoadedOnce) {
             memoryState = memoryState.copy(isLoading = true, notice = null)
         }
-        scope.launch(Dispatchers.IO) {
+        refreshJob = scope.launch(Dispatchers.IO) {
             runCatching {
                 val snapshot = AgentMemoryRepository.snapshot()
                 val enabled = AgentMemoryRepository.isEnabled()
@@ -75,15 +93,14 @@ internal class AgentMemoryStore(
                         val nextDraft = if (keepDraft) memoryState.draft else snapshot.content
                         val nextBytes = if (keepDraft) memoryState.draftBytes else snapshot.byteSize
                         hasLoadedOnce = true
-                        memoryState = AgentMemoryUiState(
+                        memoryState = memoryState.copy(
                             enabled = enabled,
                             isLoading = false,
                             draft = nextDraft,
                             savedContent = snapshot.content,
                             draftBytes = nextBytes,
+                            draftSizePending = keepDraft && memoryState.draftSizePending,
                             coreBudgetChars = coreBudget,
-                            notice = memoryState.notice,
-                            openVikingSummary = memoryState.openVikingSummary,
                         )
                     }
                 },
@@ -103,14 +120,17 @@ internal class AgentMemoryStore(
     }
 
     fun updateMemoryDraft(content: String) {
-        memoryState = memoryState.copy(
-            draft = content,
-            draftBytes = content.toByteArray(Charsets.UTF_8).size,
-            notice = null,
-        )
+        if (memoryState.isLoading || content == memoryState.draft) return
+        draftSizeJob?.cancel()
+        memoryState = memoryState.copy(draft = content, draftSizePending = true, notice = null)
+        draftSizeJob = scope.launch {
+            val bytes = withContext(Dispatchers.Default) { content.toByteArray(Charsets.UTF_8).size }
+            memoryState = memoryState.copy(draftBytes = bytes, draftSizePending = false)
+        }
     }
 
     fun setMemoryEnabled(enabled: Boolean) {
+        refreshJob?.cancel()
         scope.launch(Dispatchers.IO) {
             runCatching { AgentMemoryRepository.setEnabled(enabled) }
                 .fold(
@@ -133,6 +153,7 @@ internal class AgentMemoryStore(
 
     fun saveMemory() {
         if (!memoryState.canSave) return
+        refreshJob?.cancel()
         val target = memoryState.draft
         memoryState = memoryState.copy(isSaving = true, notice = null)
         scope.launch(Dispatchers.IO) {
@@ -143,15 +164,16 @@ internal class AgentMemoryStore(
                             appContext, "memory_updated", snapshot.revision,
                         )
                         withContext(Dispatchers.Main) {
+                            val sameDraft = memoryState.draft == target
                             memoryState = memoryState.copy(
                                 isSaving = false,
                                 savedContent = snapshot.content,
-                                draft = if (memoryState.draft == target) {
+                                draft = if (sameDraft) {
                                     snapshot.content
                                 } else {
                                     memoryState.draft
                                 },
-                                draftBytes = memoryState.draft.toByteArray(Charsets.UTF_8).size,
+                                draftBytes = if (sameDraft) snapshot.byteSize else memoryState.draftBytes,
                                 notice = appContext.getString(R.string.state_ui_memory_saved_a2c61c),
                             )
                         }
@@ -172,18 +194,21 @@ internal class AgentMemoryStore(
     }
 
     fun clearMemory() {
-        if (memoryState.isSaving) return
+        if (memoryState.isLoading || memoryState.isSaving) return
+        refreshJob?.cancel()
         memoryState = memoryState.copy(isSaving = true, notice = null)
         scope.launch(Dispatchers.IO) {
             runCatching { AgentMemoryRepository.replaceAll("") }
                 .fold(
                     onSuccess = {
                         withContext(Dispatchers.Main) {
+                            draftSizeJob?.cancel()
                             memoryState = memoryState.copy(
                                 isSaving = false,
                                 draft = "",
                                 savedContent = "",
                                 draftBytes = 0,
+                                draftSizePending = false,
                                 notice = appContext.getString(R.string.state_ui_memory_cleared_b415bb),
                             )
                         }

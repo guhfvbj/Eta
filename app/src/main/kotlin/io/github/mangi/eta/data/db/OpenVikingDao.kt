@@ -39,6 +39,8 @@ internal interface OpenVikingDao {
     suspend fun deleteAutoTurn(session: String, turn: String): Int
     @Query("SELECT COALESCE(SUM(token_estimate),0) FROM openviking_outbox WHERE session_id=:session AND state='ACKNOWLEDGED' AND seq>:after")
     suspend fun pendingTokens(session: String, after: Long): Long
+    @Query("SELECT seq FROM openviking_outbox WHERE session_id=:session AND state='ACKNOWLEDGED' AND seq>:after ORDER BY seq DESC LIMIT :limit")
+    suspend fun latestAcknowledged(session: String, after: Long, limit: Int): List<Long>
     @Query("SELECT COUNT(DISTINCT turn_id) FROM openviking_outbox WHERE session_id=:session AND state='ACKNOWLEDGED' AND seq>:after")
     suspend fun pendingTurns(session: String, after: Long): Int
     @Query("SELECT COALESCE(MIN(created_at),0) FROM openviking_outbox WHERE session_id=:session AND state='ACKNOWLEDGED' AND seq>:after")

@@ -92,7 +92,7 @@ internal fun iconForTool(toolId: String): ImageVector = when (toolId) {
     "image_generation", "image_generation_call", "图像生成" -> Icons.Rounded.Image
     "mcp_call", "MCP 工具" -> Icons.Rounded.Extension
     "memory_get", "memory_write", "character_memory_get", "character_memory_write",
-    "ov_memory_recall", "ov_memory_store", "ov_memory_forget", "ov_read", "ov_list", "ov_search" ->
+    "ov_memory_recall", "ov_memory_store", "ov_memory_forget", "ov_read", "ov_list", "ov_search", "ov_grep", "ov_glob" ->
         Icons.Rounded.Psychology
     "release_gui" -> Icons.Rounded.Smartphone
     "present_to_user" -> Icons.AutoMirrored.Rounded.OpenInNew
@@ -146,6 +146,7 @@ internal fun iconForTool(toolId: String): ImageVector = when (toolId) {
             "note" in toolId -> Icons.AutoMirrored.Rounded.StickyNote2
             else -> Icons.Rounded.Smartphone
         }
+        toolId.startsWith("recipe_") || toolId in setOf("eta_author_tool", "eta_list_recipes", "tool_call", "tools_use_group", "tools_search") -> Icons.Rounded.Extension
         toolId.startsWith("mcp_") -> Icons.Rounded.Extension
         else -> Icons.Rounded.Build
     }

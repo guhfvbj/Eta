@@ -1,6 +1,6 @@
 package io.github.mangi.eta.agent.model
 
-import io.github.mangi.eta.agent.mcp.McpDeferredGroup
+import io.github.mangi.eta.agent.openviking.OpenVikingContextProjection
 import io.github.mangi.eta.agent.runtime.AgentRunCancelledException
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.runtime.AgentTokenUsage
@@ -18,9 +18,9 @@ internal class AgentContextCompactor(
     private val roleplay: Boolean = false,
     private val mainTools: JSONArray? = null,
     private val mainSessionId: String? = null,
-    private val messageProjector: ((JSONArray) -> JSONArray)? = null,
+    private val messageProjector: (JSONArray) -> JSONArray = AssistantScreenContextProjection::project,
     private val enableCacheReuse: Boolean = false,
-    private val dynamicMcpGroupsProvider: () -> List<McpDeferredGroup> = { emptyList() },
+    private val dynamicToolGroups: List<AgentToolGroup> = emptyList(),
     private val candidateTokens: ((JSONArray) -> Int)? = null,
     private val historyToolAvailable: Boolean = true,
     private val resolveSummaryModel: suspend () -> Pair<AgentModelClient.ModelConfig, AgentProviderClient>? = {
@@ -38,13 +38,13 @@ internal class AgentContextCompactor(
         val llmMs: Long,
     )
 
-    fun compact(messages: JSONArray, systemCount: Int, sensitiveIds: Set<String>): JSONArray =
-        compactWithOutcome(messages, systemCount, sensitiveIds).messages
+    fun compact(messages: JSONArray, systemCount: Int): JSONArray =
+        compactWithOutcome(messages, systemCount).messages
 
-    fun compactWithOutcome(messages: JSONArray, systemCount: Int, sensitiveIds: Set<String>): CompactionOutcome {
+    fun compactWithOutcome(messages: JSONArray, systemCount: Int): CompactionOutcome {
         var resolved = false
         var target: Pair<AgentModelClient.ModelConfig, AgentProviderClient>? = null
-        return compactWith(messages, systemCount, sensitiveIds) { durable, currentTask, prefix, protectedUser, summaryBudgetTokens ->
+        return compactWith(messages, systemCount) { durable, currentTask, prefix, protectedUser, summaryBudgetTokens ->
             if (!resolved) {
                 // Resolve only when there is a non-empty, safely compactable prefix.
                 target = runBlocking(Dispatchers.IO) {
@@ -75,11 +75,11 @@ internal class AgentContextCompactor(
     }
 
     /** Explicit emergency path; ordinary/manual compaction must still report invalid summaries. */
-    fun fallbackCompact(messages: JSONArray, systemCount: Int, sensitiveIds: Set<String>): JSONArray =
-        fallbackCompactWithOutcome(messages, systemCount, sensitiveIds).messages
+    fun fallbackCompact(messages: JSONArray, systemCount: Int): JSONArray =
+        fallbackCompactWithOutcome(messages, systemCount).messages
 
-    fun fallbackCompactWithOutcome(messages: JSONArray, systemCount: Int, sensitiveIds: Set<String>): CompactionOutcome =
-        compactWith(messages, systemCount, sensitiveIds) { durable, _, _, _, budget ->
+    fun fallbackCompactWithOutcome(messages: JSONArray, systemCount: Int): CompactionOutcome =
+        compactWith(messages, systemCount) { durable, _, _, _, budget ->
             AgentContextSummarizer.SummaryResult(AgentContextSummarizer.fallbackSummary(durable,
                 AgentContextSummarizer.maxCharsForTokenBudget(budget)), null, 0L)
         }
@@ -87,14 +87,11 @@ internal class AgentContextCompactor(
     private fun compactWith(
         messages: JSONArray,
         systemCount: Int,
-        sensitiveIds: Set<String>,
         summarize: (List<AgentModelClient.ConversationMessage>, String, JSONArray?, Boolean, Int) -> AgentContextSummarizer.SummaryResult,
     ): CompactionOutcome {
         controller.throwIfCancelled()
         if (SignedToolContext.hasPendingResponse(messages)) throw SignedToolContext.compactionFailure(messages)
         val history = (systemCount until messages.length()).map { messages.getJSONObject(it) }
-        val redactedIds = sensitiveIds + history.flatMap(AgentConversationCodec::parseToolCalls)
-            .filter { AgentSensitiveToolPolicy.isSensitive(it.name) }.map { it.id }
         val latestUser = history.indexOfLast { it.optString("role") == "user" && !it.optBoolean("_eta_observation") }
         val summaryBoundary = history.indexOfLast { it.optBoolean("_eta_context_summary") } + 1
         // 必须覆盖非摘要的 durable 消息（当前 user 只作为任务上下文，始终单独保留）。
@@ -125,7 +122,7 @@ internal class AgentContextCompactor(
         // 最近四轮约束若只能保留到旧摘要边界，就改用预算边界，不能只重写旧摘要。
         var splitIndex = splits.indexOf(if (recentSplit < splits.first()) budgetSplit else minOf(budgetSplit, recentSplit))
         val currentTask = history.getOrNull(latestUser)?.let {
-            AgentContextSummarizer.taskText(AgentConversationCodec.transcript(JSONArray().put(it), 0, redactedIds).single())
+            AgentContextSummarizer.taskText(AgentConversationCodec.fromJsonObject(it))
         }.orEmpty()
         val originalSize = messages.toString().length.toLong()
         val beforeTokens = costOf(messages).toLong()
@@ -139,7 +136,7 @@ internal class AgentContextCompactor(
             val end = splits[splitIndex]
             val protectedUser = history.getOrNull(latestUser)?.takeIf { latestUser < end }
             val source = JSONArray(history.take(end).filterNot { it === protectedUser || it.optBoolean("_eta_observation") })
-            val durable = AgentConversationCodec.transcript(source, 0, redactedIds)
+            val durable = AgentConversationCodec.transcript(source, 0)
             if (durable.isNotEmpty()) {
                 val previousSummaries = history.take(end).filter { it.optBoolean("_eta_context_summary") }
                 val archiveSeq = maxOf(previousSummaries.size, previousSummaries.maxOfOrNull {
@@ -167,42 +164,35 @@ internal class AgentContextCompactor(
                     }
                     append("]\n")
                 }
-                val groups = AgentMcpContext.compactedGroupIds(durable, dynamicMcpGroupsProvider())
+                val groups = AgentToolGroups.openedGroupsFromHistory(durable, dynamicToolGroups)
                 fun buildResult(summary: String): JSONArray {
                     val result = JSONArray()
                     for (index in 0 until systemCount) result.put(messages.getJSONObject(index))
                     result.put(AgentConversationCodec.toJsonObject(AgentModelClient.ConversationMessage(
                         role = "assistant",
-                        content = AgentMcpContext.appendMarker("$archiveHeader$summary", groups),
+                        content = listOfNotNull("$archiveHeader$summary",
+                            AgentToolGroups.openedGroupsMarker(groups)).joinToString("\n"),
                         contextSummary = true,
                         compactedUserTurns = covered,
                         compactionArchiveId = archiveId,
                         summaryThroughUserTurn = maxOf(covered + if (protectedUser != null) 1 else 0,
                             durable.maxOfOrNull { it.summaryThroughUserTurn } ?: 0),
                     )))
-                    protectedUser?.let { result.put(retainedMessage(it, redactedIds)) }
-                    history.drop(end).forEach { result.put(retainedMessage(it, redactedIds)) }
+                    protectedUser?.let { result.put(retainedMessage(it)) }
+                    history.drop(end).forEach { result.put(retainedMessage(it)) }
                     return result
                 }
-                // 空正文仍计入真实归档头、MCP 标记、系统前缀、最新 user 与完整尾部的成本。
+                // 空正文仍计入真实归档头、工具组标记、系统前缀、最新 user 与完整尾部的成本。
                 val summaryBudget = targetTokens - costOf(buildResult(""))
                 if (summaryBudget >= MIN_SUMMARY_BUDGET_TOKENS) {
                     // Invalid/failed LLM responses propagate immediately; only a valid summary
                     // that does not reduce size is allowed to retry with a smaller tail.
                     val prefix = if (enableCacheReuse) {
                         val rawPrefix = JSONArray()
-                        for (index in 0 until systemCount) {
-                            rawPrefix.put(JSONObject(messages.getJSONObject(index).toString()).apply {
-                                remove("_eta_assistant_screen_context")
-                            })
+                        for (index in 0 until systemCount + end) {
+                            rawPrefix.put(JSONObject(messages.getJSONObject(index).toString()))
                         }
-                        // Codec projection strips images, sensitive data and opaque provider state.
-                        // Ordinary text/tool messages retain the main request's reusable prefix.
-                        val prefixHistory = JSONArray(history.take(end).filterNot { it.optBoolean("_eta_observation") })
-                        AgentConversationCodec.transcript(prefixHistory, 0, redactedIds).forEach {
-                            rawPrefix.put(AgentConversationCodec.toJsonObject(it.copy(reasoningContent = "")))
-                        }
-                        messageProjector?.invoke(rawPrefix) ?: rawPrefix
+                        messageProjector(rawPrefix)
                     } else null
                     val attempt = summarize(durable, currentTask, prefix, protectedUser != null,
                         AgentTokenEstimator.bounded(summaryBudget))
@@ -228,19 +218,16 @@ internal class AgentContextCompactor(
     }
 
     private fun costOf(messages: JSONArray): Int = candidateTokens?.invoke(messages) ?: AgentTokenEstimator.bounded(
-        AgentTokenEstimator.messages((messageProjector ?: AssistantScreenContextProjection::project)(messages)).toLong() +
+        AgentTokenEstimator.messages(messageProjector(messages)).toLong() +
             (mainTools?.let { AgentTokenEstimator.json(it) } ?: 0),
     )
 
-    private fun retainedMessage(message: JSONObject, sensitiveIds: Set<String>): JSONObject {
+    private fun retainedMessage(message: JSONObject): JSONObject {
         // Live observations still belong to the next provider round. They never enter
         // the summary or a durable snapshot; preserve their identity for loop cleanup.
         if (message.optBoolean("_eta_observation")) return message
-        val clean = AgentConversationCodec.transcript(JSONArray().put(message), 0, sensitiveIds).single()
-        val result = AgentConversationCodec.toJsonObject(clean.copy(reasoningContent = ""))
-        if (clean.role == "user") result.put("content", message.opt("content"))
-        // Keep automatic screen context for its current round, outside durable history.
-        AssistantScreenContextProjection.copy(message, result)
+        val result = AgentConversationCodec.toJsonObject(AgentConversationCodec.fromJsonObject(message))
+        OpenVikingContextProjection.copy(message, result)
         return result
     }
 

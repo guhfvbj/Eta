@@ -11,6 +11,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,6 +31,8 @@ import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
 import io.github.mangi.eta.ui.components.EtaPreferenceIcon
 import io.github.mangi.eta.ui.components.EtaScaffoldPage as MiuixScaffoldPage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -43,12 +46,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun PromptIntegrityScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var report by remember { mutableStateOf<IntegrityReport?>(null) }
-    var scanning by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        scanning = true
-        report = PromptIntegrityGuard.scan(context)
-        scanning = false
+    var scanRequest by remember { mutableIntStateOf(0) }
+    LaunchedEffect(context, scanRequest) {
+        report = withContext(Dispatchers.IO) { PromptIntegrityGuard.scan(context) }
     }
 
     val current = report
@@ -60,7 +60,6 @@ internal fun PromptIntegrityScreen(onBack: () -> Unit) {
             EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 EtaActionPreference(
                     title = when {
-                        scanning && current == null -> stringResource(R.string.prompt_integrity_scanning)
                         current == null -> stringResource(R.string.prompt_integrity_scanning)
                         current.worst == IntegrityLevel.OK -> stringResource(R.string.prompt_integrity_ok)
                         current.worst == IntegrityLevel.WARNING -> stringResource(R.string.prompt_integrity_warning)
@@ -87,21 +86,13 @@ internal fun PromptIntegrityScreen(onBack: () -> Unit) {
                             },
                         )
                     },
-                    onClick = {
-                        scanning = true
-                        report = PromptIntegrityGuard.scan(context)
-                        scanning = false
-                    },
+                    onClick = { scanRequest++ },
                 )
                 EtaPreferenceDivider(hasLeading = true)
                 EtaActionPreference(
                     title = stringResource(R.string.prompt_integrity_rescan),
                     startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Refresh, tint = EtaPreferenceColors.Blue) },
-                    onClick = {
-                        scanning = true
-                        report = PromptIntegrityGuard.scan(context)
-                        scanning = false
-                    },
+                    onClick = { scanRequest++ },
                 )
                 EtaPreferenceDivider(hasLeading = true)
                 EtaActionPreference(

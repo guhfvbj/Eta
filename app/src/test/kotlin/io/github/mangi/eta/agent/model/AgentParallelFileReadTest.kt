@@ -102,7 +102,7 @@ class AgentParallelFileReadTest {
                     assertTrue(firstWave.await(5, TimeUnit.SECONDS))
                 }
                 if (call.id == "read-0") assertTrue(releaseFirst.await(5, TimeUnit.SECONDS))
-                AgentModelClient.ToolResult("result-${call.id}", sensitive = call.id == "read-1")
+                AgentModelClient.ToolResult("result-${call.id}")
             } finally { active.decrementAndGet() }
         }, event = { event ->
             assertSame(owner, Thread.currentThread())
@@ -114,10 +114,9 @@ class AgentParallelFileReadTest {
             assertEquals(calls.map { it.id }, results.map { it.getString("tool_call_id") })
             assertEquals(calls.map { "result-${it.id}" }, results.map { it.getString("content") })
         })
-        val result = harness.loop.run()
+        harness.loop.run()
         assertEquals(4, peak.get())
         assertEquals(0, active.get())
-        assertEquals(setOf("read-1"), result.sensitiveToolCallIds)
         assertNotEquals("read-0", harness.events.filterIsInstance<AgentEvent.ToolFinished>().first().toolCallId)
         assertEquals(10, harness.events.filterIsInstance<AgentEvent.ToolStarted>().size)
         assertEquals(10, harness.events.filterIsInstance<AgentEvent.ToolFinished>().size)
@@ -125,8 +124,10 @@ class AgentParallelFileReadTest {
         val activities = ui.filterIsInstance<ToolActivityMessageUi>()
         assertEquals(10, activities.size)
         assertTrue(activities.none { it.status == ToolActivityStatusUi.Running })
-        val saved = AgentConversationCodec.transcript(harness.transcript, 0, result.sensitiveToolCallIds)
-        assertFalse(saved.first { it.toolCallId == "read-1" }.content.contains("result-read-1"))
+        val saved = AgentConversationCodec.transcript(harness.transcript, 0)
+        assertEquals(calls.associate { it.id to "result-${it.id}" },
+            saved.filter { it.role == "tool" }.associate { it.toolCallId to it.content })
+        assertEquals(calls.map { it.argumentsJson }, AgentModelClient.historyToolCalls(saved.first()).map { it.argumentsJson })
     }
 
     @Test fun writesShellGuiMemoryAndMcpCallsAreSequentialBarriersBetweenReadBatches() {
@@ -207,7 +208,6 @@ class AgentParallelFileReadTest {
                 })
             harness.loop.run()
             assertTrue(original.isNotEmpty())
-            assertEquals(1, harness.toolRefreshes)
         }
     }
 
@@ -321,7 +321,6 @@ class AgentParallelFileReadTest {
             .put(AgentConversationCodec.userTextMessage("inspect"))
         val transcript = JSONArray()
         val events = mutableListOf<AgentEvent>()
-        var toolRefreshes = 0
         private val tools = JSONArray(available.map { name -> JSONObject().put("type", "function")
             .put("function", JSONObject().put("name", name).put("parameters", JSONObject().put("type", "object"))) })
         private var round = 0
@@ -344,7 +343,7 @@ class AgentParallelFileReadTest {
             config = AgentModelClient.ModelConfig(baseUrl = "https://example.invalid", apiKey = "key", model = "fixture", systemPrompt = "", autoCompactionEnabled = false),
             messages = messages, tools = tools, provider = provider, toolExecutor = AgentModelClient.ToolExecutor(execute),
             runController = controller, traceFormatter = AgentTraceFormatter(), onEvent = { events += it; event(it) },
-            transcript = transcript, systemCount = 1, toolsForRound = { toolRefreshes++; tools },
+            transcript = transcript, systemCount = 1,
         )
     }
 

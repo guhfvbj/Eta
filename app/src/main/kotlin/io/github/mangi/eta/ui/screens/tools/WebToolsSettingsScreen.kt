@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,9 +53,8 @@ import io.github.mangi.eta.ui.components.coui.CouiButton
 import io.github.mangi.eta.ui.components.coui.CouiButtonRole
 import io.github.mangi.eta.ui.components.coui.CouiDropdownPreference
 import io.github.mangi.eta.ui.components.coui.CouiIcon
-import io.github.mangi.eta.ui.components.coui.CouiPageBottomSpacer
 import io.github.mangi.eta.ui.components.coui.CouiPreference
-import io.github.mangi.eta.ui.components.coui.CouiScaffoldPage
+import io.github.mangi.eta.ui.components.coui.CouiLazyScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiTextField
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -73,65 +73,69 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun WebToolsSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val store = remember { WebToolsSettingsStore(context, scope) }
-    val settings = store.settings
-    val usesDeepSeek = settings.searchBackend == WebToolBackend.DEEPSEEK ||
-        settings.fetchBackend == WebToolBackend.DEEPSEEK
-    val usesRemote = settings.searchBackend != WebToolBackend.BUILTIN ||
-        settings.fetchBackend != WebToolBackend.BUILTIN
+    val store = remember(context, scope) { WebToolsSettingsStore(context, scope) }
+    val searchBackend by remember(store) { derivedStateOf { store.settings.searchBackend } }
+    val fetchBackend by remember(store) { derivedStateOf { store.settings.fetchBackend } }
+    val usesDeepSeek = searchBackend == WebToolBackend.DEEPSEEK ||
+        fetchBackend == WebToolBackend.DEEPSEEK
+    val usesRemote = searchBackend != WebToolBackend.BUILTIN ||
+        fetchBackend != WebToolBackend.BUILTIN
     val searchBackendLabels = WebToolBackend.entries.map { it.searchLabel() }
     val fetchBackendLabels = WebToolBackend.entries.map { it.fetchLabel() }
 
     when (LocalUiStyle.current) {
         AppearanceUiStyle.COUI -> {
-            CouiScaffoldPage(
+            CouiLazyScaffoldPage(
                 title = stringResource(R.string.web_tools_settings_title),
                 onBack = onBack,
             ) {
                 if (!store.loaded) {
-                    WebToolsLoadingState(store.message)
-                    return@CouiScaffoldPage
+                    item(key = "loading") { WebToolsLoadingState(store.message) }
+                    return@CouiLazyScaffoldPage
                 }
-                Group(title = stringResource(R.string.web_tools_group_service)) {
-                    CouiDropdownPreference(
-                        title = stringResource(R.string.web_tools_search_service),
-                        items = searchBackendLabels,
-                        selectedIndex = settings.searchBackend.ordinal,
-                        onSelectedIndexChange = { index ->
-                            WebToolBackend.entries.getOrNull(index)?.let {
-                                store.edit(settings.copy(searchBackend = it))
-                            }
-                        },
-                    )
-                    Divider()
-                    CouiDropdownPreference(
-                        title = stringResource(R.string.web_tools_fetch_service),
-                        items = fetchBackendLabels,
-                        selectedIndex = settings.fetchBackend.ordinal,
-                        onSelectedIndexChange = { index ->
-                            WebToolBackend.entries.getOrNull(index)?.let {
-                                store.edit(settings.copy(fetchBackend = it))
-                            }
-                        },
+                item(key = "service") {
+                    Group(title = stringResource(R.string.web_tools_group_service)) {
+                        CouiDropdownPreference(
+                            title = stringResource(R.string.web_tools_search_service),
+                            items = searchBackendLabels,
+                            selectedIndex = searchBackend.ordinal,
+                            onSelectedIndexChange = { index ->
+                                WebToolBackend.entries.getOrNull(index)?.let {
+                                    store.edit(store.settings.copy(searchBackend = it))
+                                }
+                            },
+                        )
+                        Divider()
+                        CouiDropdownPreference(
+                            title = stringResource(R.string.web_tools_fetch_service),
+                            items = fetchBackendLabels,
+                            selectedIndex = fetchBackend.ordinal,
+                            onSelectedIndexChange = { index ->
+                                WebToolBackend.entries.getOrNull(index)?.let {
+                                    store.edit(store.settings.copy(fetchBackend = it))
+                                }
+                            },
+                        )
+                    }
+                }
+                item(key = "overview") {
+                    WebToolsNote(
+                        stringResource(
+                            if (usesRemote) R.string.web_tools_overview_remote_note
+                            else R.string.web_tools_overview_builtin_note,
+                        ),
                     )
                 }
-                WebToolsNote(
-                    stringResource(
-                        if (usesRemote) R.string.web_tools_overview_remote_note
-                        else R.string.web_tools_overview_builtin_note,
-                    ),
-                )
                 if (usesDeepSeek) {
-                    DeepSeekWebSection(store)
+                    item(key = "deepseek") { DeepSeekWebSection(store) }
                 }
-                if (settings.searchBackend == WebToolBackend.CUSTOM) {
-                    CustomSearchSection(store)
+                if (searchBackend == WebToolBackend.CUSTOM) {
+                    item(key = "custom_search") { CustomSearchSection(store) }
                 }
-                if (settings.fetchBackend == WebToolBackend.CUSTOM) {
-                    CustomFetchSection(store)
+                if (fetchBackend == WebToolBackend.CUSTOM) {
+                    item(key = "custom_fetch") { CustomFetchSection(store) }
                 }
-                WebToolsSaveBlock(store)
-                CouiPageBottomSpacer()
+                item(key = "save") { WebToolsSaveBlock(store) }
             }
         }
 
@@ -156,20 +160,20 @@ internal fun WebToolsSettingsScreen(onBack: () -> Unit) {
                             OverlayDropdownPreference(
                                 title = stringResource(R.string.web_tools_search_service),
                                 items = searchBackendLabels,
-                                selectedIndex = settings.searchBackend.ordinal,
+                                selectedIndex = searchBackend.ordinal,
                                 onSelectedIndexChange = { index ->
                                     WebToolBackend.entries.getOrNull(index)?.let {
-                                        store.edit(settings.copy(searchBackend = it))
+                                        store.edit(store.settings.copy(searchBackend = it))
                                     }
                                 },
                             )
                             OverlayDropdownPreference(
                                 title = stringResource(R.string.web_tools_fetch_service),
                                 items = fetchBackendLabels,
-                                selectedIndex = settings.fetchBackend.ordinal,
+                                selectedIndex = fetchBackend.ordinal,
                                 onSelectedIndexChange = { index ->
                                     WebToolBackend.entries.getOrNull(index)?.let {
-                                        store.edit(settings.copy(fetchBackend = it))
+                                        store.edit(store.settings.copy(fetchBackend = it))
                                     }
                                 },
                             )
@@ -187,12 +191,12 @@ internal fun WebToolsSettingsScreen(onBack: () -> Unit) {
                         DeepSeekWebSection(store)
                     }
                 }
-                if (settings.searchBackend == WebToolBackend.CUSTOM) {
+                if (searchBackend == WebToolBackend.CUSTOM) {
                     item(key = "custom_search") {
                         CustomSearchSection(store)
                     }
                 }
-                if (settings.fetchBackend == WebToolBackend.CUSTOM) {
+                if (fetchBackend == WebToolBackend.CUSTOM) {
                     item(key = "custom_fetch") {
                         CustomFetchSection(store)
                     }

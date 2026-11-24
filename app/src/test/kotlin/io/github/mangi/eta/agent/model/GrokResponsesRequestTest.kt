@@ -164,7 +164,7 @@ class GrokResponsesRequestTest {
         assertEquals("call_fixture", input.getJSONObject(3).getString("call_id"))
         assertEquals("网页正文 fixture", input.getJSONObject(3).getString("output"))
         val stored = AgentConversationCodec.encodeTranscriptForStorage(
-            messages.objects().map(AgentConversationCodec::durableMessage),
+            messages.objects().map(AgentConversationCodec::fromJsonObject),
         )
         assertFalse(stored.contains("opaque-grok-fixture"))
         assertFalse(stored.contains("_eta_responses_output_items"))

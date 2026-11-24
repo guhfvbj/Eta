@@ -42,8 +42,7 @@ import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiDropdownPreference
 import io.github.mangi.eta.ui.components.coui.CouiInputDialog
-import io.github.mangi.eta.ui.components.coui.CouiPageBottomSpacer
-import io.github.mangi.eta.ui.components.coui.CouiScaffoldPage
+import io.github.mangi.eta.ui.components.coui.CouiLazyScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiSliderPreference
 import io.github.mangi.eta.ui.components.coui.CouiSwitchPreference
 import kotlin.math.roundToInt
@@ -67,7 +66,7 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
     }
     var showScaleDialog by remember { mutableStateOf(false) }
     var scaleInput by remember { mutableStateOf("") }
-    val blurSupported = isRuntimeShaderSupported()
+    val blurSupported = remember { isRuntimeShaderSupported() }
 
     fun update(transform: (AppearanceSettings) -> AppearanceSettings) {
         coroutineScope.launch {
@@ -135,72 +134,75 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
 
     when (LocalUiStyle.current) {
         AppearanceUiStyle.COUI -> {
-            CouiScaffoldPage(
+            CouiLazyScaffoldPage(
                 title = stringResource(R.string.appearance_title),
                 onBack = onBack,
             ) {
-                Group(title = stringResource(R.string.appearance_group_color)) {
-                    CouiDropdownPreference(
-                        title = stringResource(R.string.appearance_ui_style),
-                        items = uiStyleLabels,
-                        selectedIndex = appearance.uiStyle.ordinal,
-                        onSelectedIndexChange = { index ->
-                            uiStyles.getOrNull(index)?.let(::selectUiStyle)
-                        },
-                    )
-                    Divider()
-                    CouiDropdownPreference(
-                        title = stringResource(R.string.appearance_theme_mode),
-                        items = themeModeLabels,
-                        selectedIndex = appearance.themeMode.ordinal,
-                        onSelectedIndexChange = { index ->
-                            themeModes.getOrNull(index)?.let { mode ->
-                                update { current -> current.copy(themeMode = mode) }
-                            }
-                        },
-                    )
+                item(key = "appearance_color") {
+                    Group(title = stringResource(R.string.appearance_group_color)) {
+                        CouiDropdownPreference(
+                            title = stringResource(R.string.appearance_ui_style),
+                            items = uiStyleLabels,
+                            selectedIndex = appearance.uiStyle.ordinal,
+                            onSelectedIndexChange = { index ->
+                                uiStyles.getOrNull(index)?.let(::selectUiStyle)
+                            },
+                        )
+                        Divider()
+                        CouiDropdownPreference(
+                            title = stringResource(R.string.appearance_theme_mode),
+                            items = themeModeLabels,
+                            selectedIndex = appearance.themeMode.ordinal,
+                            onSelectedIndexChange = { index ->
+                                themeModes.getOrNull(index)?.let { mode ->
+                                    update { current -> current.copy(themeMode = mode) }
+                                }
+                            },
+                        )
+                    }
                 }
 
-                Group(title = stringResource(R.string.appearance_group_interface)) {
-                    CouiSwitchPreference(
-                        title = stringResource(R.string.appearance_swipe_dismiss),
-                        summary = stringResource(R.string.appearance_swipe_dismiss_summary),
-                        checked = appearance.swipeDismissEnabled,
-                        onCheckedChange = { enabled ->
-                            update { current -> current.copy(swipeDismissEnabled = enabled) }
-                        },
-                    )
-                    Divider()
-                    CouiSwitchPreference(
-                        title = stringResource(R.string.appearance_predictive_back),
-                        summary = stringResource(R.string.appearance_predictive_back_summary),
-                        checked = appearance.predictiveBackEnabled,
-                        onCheckedChange = { enabled ->
-                            update { current -> current.copy(predictiveBackEnabled = enabled) }
-                        },
-                    )
-                    Divider()
-                    CouiSliderPreference(
-                        title = stringResource(R.string.appearance_interface_scale),
-                        summary = stringResource(R.string.appearance_interface_scale_summary),
-                        value = scaleDraft.coerceIn(
-                            MIN_INTERFACE_SCALE * 100f,
-                            MAX_INTERFACE_SCALE * 100f,
-                        ),
-                        onValueChange = { scaleDraft = it },
-                        valueRange = (MIN_INTERFACE_SCALE * 100f)..(MAX_INTERFACE_SCALE * 100f),
-                        steps = 5,
-                        showTickMarks = true,
-                        onValueChangeFinished = { commitScale(scaleDraft) },
-                        valueText = "${scaleDraft.roundToInt()}%",
-                        onClick = {
-                            scaleInput = scaleDraft.roundToInt().toString()
-                            showScaleDialog = true
-                        },
-                    )
+                item(key = "appearance_interface") {
+                    Group(title = stringResource(R.string.appearance_group_interface)) {
+                        CouiSwitchPreference(
+                            title = stringResource(R.string.appearance_swipe_dismiss),
+                            summary = stringResource(R.string.appearance_swipe_dismiss_summary),
+                            checked = appearance.swipeDismissEnabled,
+                            onCheckedChange = { enabled ->
+                                update { current -> current.copy(swipeDismissEnabled = enabled) }
+                            },
+                        )
+                        Divider()
+                        CouiSwitchPreference(
+                            title = stringResource(R.string.appearance_predictive_back),
+                            summary = stringResource(R.string.appearance_predictive_back_summary),
+                            checked = appearance.predictiveBackEnabled,
+                            onCheckedChange = { enabled ->
+                                update { current -> current.copy(predictiveBackEnabled = enabled) }
+                            },
+                        )
+                        Divider()
+                        CouiSliderPreference(
+                            title = stringResource(R.string.appearance_interface_scale),
+                            summary = stringResource(R.string.appearance_interface_scale_summary),
+                            value = scaleDraft.coerceIn(
+                                MIN_INTERFACE_SCALE * 100f,
+                                MAX_INTERFACE_SCALE * 100f,
+                            ),
+                            onValueChange = { scaleDraft = it },
+                            valueRange = (MIN_INTERFACE_SCALE * 100f)..(MAX_INTERFACE_SCALE * 100f),
+                            steps = 5,
+                            showTickMarks = true,
+                            onValueChangeFinished = { commitScale(scaleDraft) },
+                            valueText = "${scaleDraft.roundToInt()}%",
+                            onClick = {
+                                scaleInput = scaleDraft.roundToInt().toString()
+                                showScaleDialog = true
+                            },
+                        )
+                    }
                 }
 
-                CouiPageBottomSpacer()
             }
 
             CouiInputDialog(

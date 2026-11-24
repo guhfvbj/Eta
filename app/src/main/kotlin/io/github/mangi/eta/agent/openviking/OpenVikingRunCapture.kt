@@ -28,7 +28,10 @@ internal class OpenVikingRunCapture private constructor(
     private fun input(id: String, text: String) = guarded {
         if (inputs.size >= 32) return@guarded
         val clean = OpenVikingCaptureSanitizer.clean(text, credential) ?: return@guarded
-        if (inputs.none { it.messageId == id }) inputs += OpenVikingCaptureRepository.Input(id, clean)
+        if (inputs.none { it.messageId == id }) {
+            inputs += OpenVikingCaptureRepository.Input(id, clean)
+            provenance.userInput(clean)
+        }
         runBlocking { repository.stage(connection, scope, run, inputs) }
     }
 
@@ -52,7 +55,7 @@ internal class OpenVikingRunCapture private constructor(
                 return@runBlocking
             }
             val text = if (settings.captureAssistantReplies && current.captureAssistantReplies)
-                OpenVikingCaptureSanitizer.clean(assistant, credential, assistant = true, tainted = provenance.tainted || remoteInjected) else null
+                provenance.assistantForCapture(assistant, credential, remoteInjected) else null
             val epoch = OpenVikingContextCache(EtaDatabase.get(context), OpenVikingSecretStore(context)).epoch(connection, scope)
             repository.finish(connection, scope, run, epoch, settings.actorPeer, text)
             OpenVikingSyncScheduler.refresh(context)
@@ -81,7 +84,7 @@ internal class OpenVikingRunCapture private constructor(
                 OpenVikingRunCapture(context.applicationContext, s, scope, run, key,
                     OpenVikingCaptureRepository(EtaDatabase.get(context), secrets)).also {
                     if (screenOrImages || history.any { message ->
-                        message.role == "tool" || message.contextSummary || message.toolCallsJson.isNotBlank() || message.contentJson.contains("image")
+                        message.role == "tool" || message.contextSummary || message.toolCallsJson.isNotBlank() || (message.role == "user" && message.contentJson.isNotBlank())
                     }) it.provenance.taint()
                     it.input(messageId, user)
                 }

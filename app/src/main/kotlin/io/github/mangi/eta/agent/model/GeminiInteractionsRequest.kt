@@ -42,7 +42,7 @@ internal object GeminiInteractionsRequest {
         val system = (0 until messages.length()).mapNotNull { index ->
             messages.optJSONObject(index)?.takeIf { it.optString("role") == "system" }
                 ?.let { providerMessageText(it.opt("content")) }?.takeIf(String::isNotBlank)
-        }.joinToString("\n\n")
+        }.joinToString(SYSTEM_PROMPT_SEPARATOR)
         if (system.isNotBlank()) body.put("system_instruction", system)
 
         val converted = JSONArray()

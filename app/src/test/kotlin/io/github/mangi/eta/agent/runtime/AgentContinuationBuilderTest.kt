@@ -84,6 +84,7 @@ class AgentContinuationBuilderTest {
             prompt = "观察屏幕",
             config = modelConfig(),
             images = listOf(image),
+            assistantScreenContext = "screen fixture",
             history = listOf(AgentModelClient.ConversationMessage(role = "user", content = "更早的问题")),
             handoff = AgentRuntimeWire.EntryHandoff(
                 id = "run-old",
@@ -119,13 +120,14 @@ class AgentContinuationBuilderTest {
         assertEquals("run-next", continuation.runId)
         assertEquals("继续检查", continuation.prompt)
         assertTrue(continuation.images.isEmpty())
+        assertTrue(continuation.assistantScreenContext.isEmpty())
         assertEquals(
             listOf("user", "user", "assistant", "tool", "assistant"),
             continuation.history.map { it.role },
         )
-        assertTrue(continuation.history[1].contentJson.contains("未写入持久会话"))
+        assertTrue(continuation.history[1].contentJson.contains("screen fixture"))
         assertEquals("user-run-old", continuation.history[1].messageId)
-        assertTrue(!continuation.history[1].contentJson.contains("base64"))
+        assertTrue(continuation.history[1].contentJson.contains(image.reference))
         assertEquals("call-1", continuation.history[3].toolCallId)
         assertEquals("run-next", continuation.handoff?.id)
         val payload = AgentUiHandoffPayload.from(continuation.handoff?.payload.orEmpty())

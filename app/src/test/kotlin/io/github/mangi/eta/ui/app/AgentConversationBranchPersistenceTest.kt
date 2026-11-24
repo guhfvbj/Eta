@@ -144,7 +144,7 @@ class AgentConversationBranchPersistenceTest {
             AgentConversationCodec.transcript(messages, 0).drop(copied.messageCount),
         )
         val session = AgentContextSession(config, messages, 0, "branch", io.github.mangi.eta.agent.model.OpenAiChatCompletionsProvider,
-            AgentRunController(), { emptySet() }, {}, {}, initialTokenBaseline = copied)
+            AgentRunController(), {}, {}, initialTokenBaseline = copied)
         session.prepareRequest(JSONArray())
         assertEquals(expected, session.effectiveTokens())
         assertTrue(session.effectiveTokens() > AgentTokenEstimator.messages(messages))

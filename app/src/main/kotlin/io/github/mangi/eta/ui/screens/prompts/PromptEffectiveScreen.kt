@@ -1,8 +1,5 @@
 package io.github.mangi.eta.ui.screens.prompts
 
-import android.content.Context
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -11,18 +8,11 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
-import io.github.mangi.eta.agent.model.AgentSnapshotAnalysis
 import io.github.mangi.eta.agent.model.SystemSegmentKind
 import io.github.mangi.eta.agent.tool.AgentToolNaming
 import io.github.mangi.eta.ui.components.EtaActionPreference
@@ -33,11 +23,8 @@ import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
 import io.github.mangi.eta.ui.components.EtaPreferenceIcon
 import io.github.mangi.eta.ui.components.EtaScaffoldPage as MiuixScaffoldPage
-import org.json.JSONArray
-import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.io.File
 
 /**
  * 当前生效提示词：直接展示最近一份「主对话」请求快照。
@@ -47,22 +34,18 @@ import java.io.File
 @Composable
 internal fun PromptEffectiveScreen(
     onBack: () -> Unit,
-    onOpenSegment: (Int) -> Unit,
+    onOpenSegment: (String, Int) -> Unit,
 ) {
-    var snapshot by remember { mutableStateOf<EffectiveSnapshot?>(null) }
-    var loaded by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        snapshot = loadLatestMainChatSnapshot()
-        loaded = true
-    }
+    val result = rememberPromptSnapshot()
+    val pv = result?.snapshot
     val context = LocalContext.current
-    val pv = snapshot
+    val export = rememberPromptSnapshotExport()
 
     MiuixScaffoldPage(
         title = stringResource(R.string.prompt_effective_title),
         onBack = onBack,
     ) {
-        if (!loaded) {
+        if (result == null) {
             item(key = "loading") {
                 EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                     Text(
@@ -125,14 +108,12 @@ internal fun PromptEffectiveScreen(
             EtaPreferenceGroupTitle(stringResource(R.string.prompt_effective_segments_group, pv.system.length()))
         }
         items(pv.system.length(), key = { index -> "seg-$index" }) { index ->
-            val segment = pv.system.optJSONObject(index)
-            val text = segment?.optString("text").orEmpty()
-            val kind = AgentSnapshotAnalysis.classifySegment(text)
+            val segment = pv.system.optJSONObject(index) ?: return@items
             EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
                 EtaArrowPreference(
-                    title = segmentLabel(kind),
-                    summary = stringResource(R.string.prompt_effective_chars, segment?.optInt("chars") ?: 0),
-                    onClick = { onOpenSegment(index) },
+                    title = snapshotSegmentLabel(segment),
+                    summary = stringResource(R.string.prompt_effective_chars, segment.optInt("chars")),
+                    onClick = { onOpenSegment(pv.file.name, index) },
                 )
             }
         }
@@ -144,7 +125,7 @@ internal fun PromptEffectiveScreen(
                     title = stringResource(R.string.prompt_effective_tools_entry, pv.tools.length()),
                     summary = stringResource(R.string.prompt_effective_tools_chars, pv.toolsChars),
                     startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Terminal, tint = EtaPreferenceColors.Orange) },
-                    onClick = { onOpenSegment(-1) },
+                    onClick = { onOpenSegment(pv.file.name, -1) },
                 )
             }
         }
@@ -158,64 +139,53 @@ internal fun PromptEffectiveScreen(
                     onClick = { copyPromptText(context, systemTextOf(pv.system)) },
                 )
                 EtaPreferenceDivider(hasLeading = true)
-                ExportRow(snapshot = pv)
+                EtaActionPreference(
+                    title = stringResource(R.string.prompt_effective_export),
+                    summary = pv.file.name,
+                    startAction = { EtaPreferenceIcon(icon = Icons.Rounded.IosShare, tint = EtaPreferenceColors.Green) },
+                    onClick = { export(pv) },
+                )
             }
         }
     }
-}
-
-@Composable
-private fun ExportRow(snapshot: EffectiveSnapshot) {
-    val context = LocalContext.current
-    val resources = LocalResources.current
-    var pending by remember { mutableStateOf<File?>(null) }
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        val target = pending
-        pending = null
-        if (uri == null || target == null) return@rememberLauncherForActivityResult
-        val ok = runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { output -> output.write(target.readBytes()) } != null
-        }.getOrDefault(false)
-        toast(
-            context,
-            resources.getString(if (ok) R.string.prompt_snapshot_exported else R.string.prompt_snapshot_export_failed),
-        )
-    }
-    EtaActionPreference(
-        title = stringResource(R.string.prompt_effective_export),
-        summary = snapshot.file.name,
-        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.IosShare, tint = EtaPreferenceColors.Green) },
-        onClick = {
-            pending = snapshot.file
-            launcher.launch(snapshot.file.name)
-        },
-    )
 }
 
 /** 单段全文 / 工具清单页（segment = -1 表示工具清单），同样读那份快照。 */
 @Composable
 internal fun PromptEffectiveItemScreen(
     segment: Int,
+    fileName: String?,
     onBack: () -> Unit,
 ) {
-    var snapshot by remember { mutableStateOf<EffectiveSnapshot?>(null) }
-    LaunchedEffect(Unit) { snapshot = loadLatestMainChatSnapshot() }
+    val result = rememberPromptSnapshot(fileName)
+    val pv = result?.snapshot
     val context = LocalContext.current
-    val pv = snapshot
+    if (pv == null) {
+        MiuixScaffoldPage(
+            title = stringResource(R.string.prompt_effective_title),
+            onBack = onBack,
+        ) {
+            item {
+                Text(
+                    stringResource(if (result == null) R.string.prompt_effective_loading else R.string.prompt_snapshot_missing),
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
+        return
+    }
 
     if (segment < 0) {
         MiuixScaffoldPage(
             title = stringResource(R.string.prompt_effective_tools_group),
             onBack = onBack,
         ) {
-            val tools = pv?.tools ?: JSONArray()
+            val tools = pv.tools
             item(key = "tools-meta") {
                 EtaPreferenceGroup(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
                         Text(
-                            text = stringResource(R.string.prompt_effective_tools_meta, tools.length(), pv?.toolsChars ?: 0),
+                            text = stringResource(R.string.prompt_effective_tools_meta, tools.length(), pv.toolsChars),
                             style = MiuixTheme.textStyles.body2,
                         )
                     }
@@ -239,11 +209,11 @@ internal fun PromptEffectiveItemScreen(
         return
     }
 
-    val segmentJson: JSONObject? = pv?.system?.optJSONObject(segment)
+    val segmentJson = pv.system.optJSONObject(segment)
     val content = segmentJson?.optString("text").orEmpty()
-    val kind = AgentSnapshotAnalysis.classifySegment(content)
+    val label = if (segmentJson != null) snapshotSegmentLabel(segmentJson) else segmentLabel(SystemSegmentKind.OTHER)
     MiuixScaffoldPage(
-        title = stringResource(R.string.prompt_effective_segment_title, segment + 1, segmentLabel(kind)),
+        title = stringResource(R.string.prompt_effective_segment_title, segment + 1, label),
         onBack = onBack,
         compactTitle = true,
     ) {
@@ -253,6 +223,7 @@ internal fun PromptEffectiveItemScreen(
                     title = stringResource(R.string.prompt_effective_copy_segment),
                     summary = stringResource(R.string.prompt_effective_chars, content.length),
                     startAction = { EtaPreferenceIcon(icon = Icons.Rounded.ContentCopy, tint = EtaPreferenceColors.Blue) },
+                    enabled = segmentJson != null,
                     onClick = { copyPromptText(context, content) },
                 )
             }
@@ -272,15 +243,10 @@ internal fun PromptEffectiveItemScreen(
 /** 概览页那一行的摘要：同样读快照，避免与页面里显示的不是同一个来源。 */
 @Composable
 internal fun rememberEffectiveSnapshotSummary(): String {
-    var snap by remember { mutableStateOf<EffectiveSnapshot?>(null) }
-    var loaded by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        snap = loadLatestMainChatSnapshot()
-        loaded = true
-    }
-    val value = snap
+    val result = rememberPromptSnapshot()
+    val value = result?.snapshot
     return when {
-        !loaded -> stringResource(R.string.prompt_effective_loading)
+        result == null -> stringResource(R.string.prompt_effective_loading)
         value == null -> stringResource(R.string.prompt_effective_no_snapshot_short)
         else -> stringResource(
             R.string.prompt_effective_entry_summary,
@@ -288,32 +254,5 @@ internal fun rememberEffectiveSnapshotSummary(): String {
             value.systemChars,
             value.tools.length(),
         )
-    }
-}
-
-internal fun segmentKindOf(text: String): SystemSegmentKind = AgentSnapshotAnalysis.classifySegment(text)
-
-internal fun systemCharsOf(system: JSONArray): Int {
-    var chars = 0
-    for (index in 0 until system.length()) {
-        chars += system.optJSONObject(index)?.optString("content")?.length
-            ?: system.optJSONObject(index)?.optString("text")?.length ?: 0
-    }
-    return chars
-}
-
-internal fun toolsCharsOf(tools: JSONArray): Int {
-    var chars = 0
-    for (index in 0 until tools.length()) {
-        chars += tools.optJSONObject(index)?.optString("description")?.length ?: 0
-    }
-    return chars
-}
-
-internal fun systemTextOf(system: JSONArray): String = buildString {
-    for (index in 0 until system.length()) {
-        val item = system.optJSONObject(index)
-        append(item?.optString("text").orEmpty().ifBlank { item?.optString("content").orEmpty() })
-        append("\n\n")
     }
 }

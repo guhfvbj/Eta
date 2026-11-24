@@ -75,22 +75,22 @@ internal class OpenVikingSyncCoordinator(
         }
         val remaining = outbox.dao.activeOperations(connection)
         if (remaining.any { it.state == "UNCERTAIN" }) return OpenVikingSyncOutcome.UNCERTAIN
-        val extracting = remaining.any { it.state == "POLLING" }
-        if (pollOnly) return if (extracting) OpenVikingSyncOutcome.WAITING else OpenVikingSyncOutcome.IDLE
+        val extracting = remaining.filter { it.state == "POLLING" }.mapTo(mutableSetOf()) { it.sessionId }
+        if (pollOnly) return if (extracting.isNotEmpty()) OpenVikingSyncOutcome.WAITING else OpenVikingSyncOutcome.IDLE
         for (op in remaining.filter { it.state == "RETRY" }) {
             if (!force && now() < op.nextAttemptAt) return OpenVikingSyncOutcome.WAITING
             outbox.renewLease(connection, owner)
             if (!send(outbox.retry(op), api)) return OpenVikingSyncOutcome.WAITING
-            if (op.kind == "COMMIT") return OpenVikingSyncOutcome.WAITING
+            if (op.kind == "COMMIT") extracting += op.sessionId
         }
         var changed = false
-        for (initial in outbox.dao.sessions(connection)) {
+        val sessions = outbox.dao.sessions(connection)
+        for (initial in sessions) {
             currentCoroutineContext().ensureActive()
-            var session = checkNotNull(outbox.dao.session(initial.id))
+            val session = checkNotNull(outbox.dao.session(initial.id))
             if (!session.remoteCreated && outbox.dao.pending(session.id).isNotEmpty()) {
                 outbox.renewLease(connection, owner)
                 if (!send(outbox.claimCreate(session), api)) return OpenVikingSyncOutcome.WAITING
-                session = checkNotNull(outbox.dao.session(session.id))
             }
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -99,38 +99,45 @@ internal class OpenVikingSyncCoordinator(
                 if (!send(batch, api)) return OpenVikingSyncOutcome.WAITING
                 changed = true
             }
-            session = checkNotNull(outbox.dao.session(session.id))
+        }
+        for (initial in sessions) {
+            currentCoroutineContext().ensureActive()
+            val session = checkNotNull(outbox.dao.session(initial.id))
+            if (session.id in extracting || session.ackedSeq <= session.archivedSeq) continue
             val tokens = outbox.dao.pendingTokens(session.id, session.archivedSeq)
             val turns = outbox.dao.pendingTurns(session.id, session.archivedSeq)
             val oldest = outbox.dao.oldestUncommitted(session.id, session.archivedSeq)
             val explicit = outbox.dao.explicitPending(session.id, session.archivedSeq) > 0
-            val due = tokens >= settings.commitTokenThreshold || turns >= settings.commitTurnThreshold ||
-                (turns > 0 && now() - session.lastAppendAt >= settings.idleCommitMinutes * 60000L) ||
-                (oldest > 0 && now() - oldest >= 24L * 60 * 60 * 1000)
+            val threshold = tokens >= settings.commitTokenThreshold || turns >= settings.commitTurnThreshold
+            val idle = now() - session.lastAppendAt >= settings.idleCommitMinutes * 60000L
+            val aged = oldest > 0 && now() - oldest >= 24L * 60 * 60 * 1000
+            val due = threshold || idle || aged
             val intervalPassed = session.lastCommitAt == 0L || now() - session.lastCommitAt >= settings.minCommitIntervalSeconds * 1000L
-            if (session.ackedSeq > session.archivedSeq && turns > 0 &&
-                ((due && intervalPassed) || force || explicit)) {
+            val closed = outbox.isClosed(session)
+            if (turns > 0 && ((due && intervalPassed) || force || explicit || closed)) {
                 outbox.renewLease(connection, owner)
-                send(outbox.claimCommit(session), api)
-                return OpenVikingSyncOutcome.WAITING
+                if (!send(outbox.claimCommit(session, keepTail = !force && !closed && !explicit && !idle && !aged && threshold), api)) {
+                    return OpenVikingSyncOutcome.WAITING
+                }
+                extracting += session.id
             }
         }
         // Phase 1 has already archived through_seq. A background Phase 2 task must not block
         // later ordered appends; the server owns extraction concurrency, not the mobile client.
-        return if (changed) OpenVikingSyncOutcome.SYNCED else if (extracting) OpenVikingSyncOutcome.WAITING else OpenVikingSyncOutcome.IDLE
+        return if (extracting.isNotEmpty()) OpenVikingSyncOutcome.WAITING else if (changed) OpenVikingSyncOutcome.SYNCED else OpenVikingSyncOutcome.IDLE
     }
 
     private suspend fun send(operation: OpenVikingOperationEntity, api: OpenVikingSyncApi): Boolean {
         currentCoroutineContext().ensureActive()
         val session = checkNotNull(outbox.dao.session(operation.sessionId))
         try {
-            val task = when (operation.kind) {
+            val commit = when (operation.kind) {
                 "CREATE" -> { api.createSession(outbox.request(operation)); null }
                 "BATCH" -> { api.addMessages(session.remoteSessionId, outbox.request(operation)); null }
-                "COMMIT" -> api.commit(session.remoteSessionId, outbox.request(operation)).taskId
+                "COMMIT" -> api.commit(session.remoteSessionId, outbox.request(operation))
                 else -> error("Unsupported OpenViking operation")
             }
-            withContext(NonCancellable) { outbox.acknowledge(operation, task) }
+            withContext(NonCancellable) { outbox.acknowledge(operation, commit?.taskId, commit?.archived ?: true) }
             return true
         } catch (failure: OpenVikingApiException) {
             withContext(NonCancellable) { outbox.fail(operation, failure) }

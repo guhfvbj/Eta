@@ -76,7 +76,7 @@ fun AgentAppTheme(
         appearance.accentColor == AppearanceAccentColor.SYSTEM -> systemSeedColor
         else -> appearance.accentColor.seedColor()
     }
-    val controller = remember(appearance, colorSchemeMode, keyColor, isDark) {
+    val controller = remember(appearance.paletteStyle, colorSchemeMode, keyColor, isDark) {
         ThemeController(
             colorSchemeMode = colorSchemeMode,
             keyColor = keyColor,
@@ -178,7 +178,7 @@ fun AgentAppTheme(
             }
         }
 
-        val blurSupported = isRuntimeShaderSupported()
+        val blurSupported = remember { isRuntimeShaderSupported() }
         val effectiveBlur = if (appearance.uiStyle == AppearanceUiStyle.COUI) {
             blurSupported
         } else {

@@ -51,8 +51,9 @@ internal class OpenVikingCaptureRepository(private val db: EtaDatabase, private 
             if (dao.cache(connection, "capture_receipt", receipt) != null) continue
             val turn = openVikingHash("$scope:${if (role == "assistant") inputs.last().messageId else source}")
             if (outbox.enqueue(connection, scope, source, OpenVikingCaptureSanitizer.VERSION,
-                    AddMessageRequest(role, text, peerId = actor, turnId = turn),
-                    text.sumOf { if (it.code >= 0x3000) 1.5 else 0.35 }.toInt(), epoch = epoch)) count++
+                    AddMessageRequest(role, text, peerId = actor, turnId = turn,
+                        messageKind = if (role == "user") "user_query" else "assistant_step"),
+                    estimateOpenVikingTokens(text), epoch = epoch)) count++
             dao.putCache(OpenVikingCacheEntity(connection, "capture_receipt", receipt,
                 cipher.encrypt(byteArrayOf(1), aad(connection, "receipt", receipt)), Long.MAX_VALUE))
         }

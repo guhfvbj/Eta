@@ -5,7 +5,6 @@ import io.github.mangi.eta.agent.model.AgentContextTokenBaseline
 import io.github.mangi.eta.agent.model.AgentConversationCodec
 import io.github.mangi.eta.agent.model.AgentToolBatchRecovery
 import kotlinx.serialization.Serializable
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -21,8 +20,6 @@ internal object SubagentSessionStore {
         @Volatile var history: List<AgentModelClient.ConversationMessage> = emptyList(),
         val running: AtomicBoolean = AtomicBoolean(false),
     ) {
-        // 与独立子上下文一起保留，resume 时复用，父 Agent 与其他 Subagent 不共享。
-        val openedMcpGroups: MutableSet<String> = ConcurrentHashMap.newKeySet<String>()
         @Volatile var tokenBaseline: AgentContextTokenBaseline? = null
     }
 
@@ -31,7 +28,6 @@ internal object SubagentSessionStore {
         val subagentId: String,
         val profile: SubagentProfile,
         val history: List<AgentModelClient.ConversationMessage>,
-        val openedMcpGroups: Set<String> = emptySet(),
         val tokenBaseline: AgentContextTokenBaseline? = null,
     )
 
@@ -82,7 +78,7 @@ internal object SubagentSessionStore {
         buckets[conversationKey]?.entries?.values.orEmpty().map { entry ->
             val safe = AgentConversationCodec.decodeTranscript(AgentConversationCodec.encodeTranscriptForStorage(entry.history))
             StoredSession(entry.subagentId, entry.profile, AgentToolBatchRecovery.completeInterrupted(safe),
-                entry.openedMcpGroups.toSet(), entry.tokenBaseline)
+                entry.tokenBaseline)
         }
     }
 
@@ -92,7 +88,6 @@ internal object SubagentSessionStore {
             if (stored.subagentId !in bucket.entries) {
                 bucket.entries[stored.subagentId] = Entry(stored.subagentId, stored.profile,
                     AgentToolBatchRecovery.completeInterrupted(stored.history)).also {
-                    it.openedMcpGroups.addAll(stored.openedMcpGroups)
                     it.tokenBaseline = stored.tokenBaseline
                 }
             }

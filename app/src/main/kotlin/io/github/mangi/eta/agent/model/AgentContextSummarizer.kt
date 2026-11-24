@@ -130,7 +130,6 @@ internal class AgentContextSummarizer(
             "区分「已确认事实 / 尚未验证假设 / 已排除方案」，不要把尝试写成成功。" +
             "单独列出「本段历史中已完整读过的文件及其结论」，标明读取范围，未读全的文件不得列为完整，避免后续重复通读。" +
             "保留用户硬约束与禁止项的原文要点。" +
-            "敏感工具的临时原始参数与结果（如验证码、密码、Wi-Fi 凭据、原始日志）不得抄录进摘要，仅保留动作概要。" +
             (if (roleplay) "另外保留角色关系、场景、剧情进展、未解决的故事线索和用户人设。" +
                 "虚构剧情与真实设备操作分开记录；不能把剧情动作写成实际工具执行结果，不能把人设当作用户现实事实。" else "") +
             "保留有效旧摘要，合并已有滚动摘要与本批历史，删除重复和失效尝试，不能把尝试当成功或编造事实。" +
@@ -265,9 +264,7 @@ internal class AgentContextSummarizer(
                 truncate(formatHistory(history, 1_200).joinToString("\n"), MAX_SUMMARY_CHARS - 200), maxChars)
 
         private fun formatHistory(history: List<AgentModelClient.ConversationMessage>, limit: Int): List<String> {
-            // Reuse the codec's sensitive-tool policy, but never serialize its JSON as prompt text.
-            val safe = AgentConversationCodec.transcript(JSONArray(history.map(AgentConversationCodec::toJsonObject)), 0)
-            return safe.map { message ->
+            return history.map { message ->
                 truncate(buildString {
                     append('[').append(message.role)
                     if (message.contextSummary) append(" context_summary through=").append(message.summaryThroughUserTurn)

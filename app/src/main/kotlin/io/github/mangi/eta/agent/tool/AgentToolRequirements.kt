@@ -5,6 +5,7 @@ import org.json.JSONObject
 import io.github.mangi.eta.agent.model.AgentTerminalToolCatalog
 import io.github.mangi.eta.agent.model.AgentFileToolCatalog
 import io.github.mangi.eta.agent.model.AgentPhoneToolCatalog
+import io.github.mangi.eta.agent.model.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.context.PersonalSearchTools
 
 internal enum class RootRequirement { NONE, PARTIAL, REQUIRED }
@@ -41,11 +42,12 @@ internal object AgentToolRequirements {
             "search_notification_history", "recent_app_activity", "app_usage_summary",
             "get_current_location", "get_device_environment", "memory_get", "memory_write",
             "character_memory_get", "character_memory_write",
-            "ov_memory_recall", "ov_memory_store", "ov_memory_forget", "ov_read", "ov_list", "ov_search",
+            "ov_memory_recall", "ov_memory_store", "ov_memory_forget", "ov_read", "ov_list", "ov_search", "ov_grep", "ov_glob",
             "tasks_triggers", "tasks_list", "tasks_create", "tasks_update",
             "tasks_delete", "tasks_run", "tasks_cancel", "tasks_history",
             "skills_list", "skills_read", "skills_read_resource", "skills_list_curated",
             "skills_inspect_github", "skills_install_from_github",
+            AgentRecipeToolCatalog.AUTHOR_TOOL, AgentRecipeToolCatalog.LIST_RECIPES,
         )
         register(
             RootRequirement.PARTIAL,

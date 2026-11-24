@@ -1,6 +1,5 @@
 package io.github.mangi.eta.agent.model
 
-import io.github.mangi.eta.agent.mcp.McpDeferredGroup
 import io.github.mangi.eta.agent.runtime.AgentEvent
 import io.github.mangi.eta.agent.runtime.AgentRunCancelledException
 import io.github.mangi.eta.agent.runtime.AgentRunController
@@ -15,17 +14,15 @@ internal class AgentContextSession(
     private val operationId: String,
     private val provider: AgentProviderClient,
     private val runController: AgentRunController,
-    private val sensitiveIds: () -> Set<String>,
     private val onEvent: (AgentEvent) -> Unit,
     private val onContextSnapshot: (AgentContextSnapshot) -> Unit,
     private val transcriptSize: () -> Int = { 0 },
     private val roleplay: Boolean = false,
     private val mainToolsProvider: () -> JSONArray = { JSONArray() },
     private val mainSessionId: String = operationId,
-    private val messageProjector: ((JSONArray) -> JSONArray)? = null,
     private val enableCacheReuse: Boolean = false,
     private val systemCountProvider: () -> Int = { systemCount },
-    private val dynamicMcpGroupsProvider: () -> List<McpDeferredGroup> = { emptyList() },
+    private val dynamicToolGroups: List<AgentToolGroup> = emptyList(),
     initialTokenBaseline: AgentContextTokenBaseline? = null,
     private val requestProjection: (JSONArray) -> JSONArray = AssistantScreenContextProjection::project,
 ) {
@@ -52,7 +49,7 @@ internal class AgentContextSession(
         tools = roundTools
         requestBaseline = null
         requestLocalTokens = null
-        // Normal steps are append-only. Pruning belongs to pressure compaction,
+        // Normal steps are append-only. Pruning belongs to overflow recovery,
         // otherwise it hides already-read code and invalidates the provider cache.
     }
 
@@ -168,28 +165,25 @@ internal class AgentContextSession(
         }
         val operation = java.util.UUID.randomUUID().toString()
         try {
-            // Prune only after pressure qualifies (or confirmed overflow). Remeasure
-            // before paying for a summary; manual compaction still explicitly summarizes.
-            if (!force || emergency) {
+            if (emergency) {
                 pruneToolOutputs()
                 before = effectiveTokens()
-                if (!force && contextWindow != null && before < contextWindow * TRIGGER_RATIO) return
             }
             onEvent(AgentEvent.ContextCompaction(operation, AgentEvent.ContextCompaction.PHASE_STARTED, before))
             val compactor = AgentContextCompactor(config, provider, runController, roleplay = roleplay,
-                dynamicMcpGroupsProvider = dynamicMcpGroupsProvider,
+                dynamicToolGroups = dynamicToolGroups,
                 mainTools = mainToolsProvider(), mainSessionId = mainSessionId,
                 candidateTokens = ::candidateTokens,
-                messageProjector = messageProjector, enableCacheReuse = enableCacheReuse,
+                messageProjector = requestProjection, enableCacheReuse = enableCacheReuse,
                 historyToolAvailable = toolNames(tools).contains(AgentConversationToolCatalog.READ_HISTORY) ||
                     toolNames(mainToolsProvider()).contains(AgentConversationToolCatalog.READ_HISTORY))
             val outcome = try {
-                compactor.compactWithOutcome(messages, systemCount, sensitiveIds())
+                compactor.compactWithOutcome(messages, systemCount)
             } catch (failure: Exception) {
                 runController.throwIfCancelled()
                 if (!emergency || failure is AgentRunCancelledException || failure is CancellationException ||
                     failure is InterruptedException || Thread.currentThread().isInterrupted) throw failure
-                compactor.fallbackCompactWithOutcome(messages, systemCount, sensitiveIds())
+                compactor.fallbackCompactWithOutcome(messages, systemCount)
             }
             runController.throwIfCancelled()
             val candidate = outcome.messages
@@ -245,7 +239,7 @@ internal class AgentContextSession(
         runController.throwIfCancelled()
         val candidate = JSONArray((0 until messages.length()).map(messages::getJSONObject))
         val previous = tokenBaseline(messages)
-        val folded = AgentToolOutputFolder.fold(candidate, systemCount)
+        val folded = AgentToolOutputFolder.fold(candidate, systemCount, contextWindow)
         if (folded.changedMessages == 0) return
         runController.throwIfCancelled()
         val history = durableHistory(candidate)
@@ -283,7 +277,7 @@ internal class AgentContextSession(
             val message = source.getJSONObject(index)
             if (!message.optBoolean("_eta_observation")) durable.put(message)
         }
-        return AgentConversationCodec.transcript(durable, 0, sensitiveIds())
+        return AgentConversationCodec.transcript(durable, 0)
     }
 
     private fun toolNames(source: JSONArray): Set<String> = (0 until source.length()).mapNotNullTo(mutableSetOf()) { index ->
@@ -291,7 +285,7 @@ internal class AgentContextSession(
     }
 
     private companion object {
-        // 300K 窗口在 255K 触发；冷却不保证不溢出，硬溢出仍走 force/emergency 恢复。
-        const val TRIGGER_RATIO = 0.85
+        // 300K 窗口在 270K 触发；冷却不保证不溢出，硬溢出仍走 force/emergency 恢复。
+        const val TRIGGER_RATIO = 0.90
     }
 }

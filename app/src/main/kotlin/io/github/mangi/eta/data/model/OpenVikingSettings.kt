@@ -27,20 +27,22 @@ internal data class OpenVikingSettings(
     val purpose: OpenVikingPurpose = OpenVikingPurpose.CHAT,
     val autoRecall: Boolean = true,
     val profileInjection: Boolean = true,
+    val soulPromptEnabled: Boolean = false,
     val autoCapture: Boolean = true,
     val captureAssistantReplies: Boolean = true,
     val toolsEnabled: Boolean = true,
     val allowExplicitStore: Boolean = true,
     val allowForget: Boolean = false,
-    val foregroundDeadlineMs: Int = 3000,
-    val recallMaxTokens: Int = 1600,
-    val profileMaxTokens: Int = 600,
+    val foregroundDeadlineMs: Int = 20_000,
+    val recallMaxTokens: Int = DEFAULT_RECALL_MAX_TOKENS,
+    val profileMaxTokens: Int = 6_000,
     val scoreThreshold: Double = 0.35,
     val dedupTurns: Int = 5,
-    val commitTokenThreshold: Int = 4000,
+    val commitTokenThreshold: Int = 6_000,
     val commitTurnThreshold: Int = 8,
     val minCommitIntervalSeconds: Int = 60,
     val idleCommitMinutes: Int = 5,
+    val allowMeteredSync: Boolean = true,
 ) {
     fun normalized(): OpenVikingSettings = copy(
         baseUrl = if (baseUrl.isBlank()) "" else normalizeBaseUrl(baseUrl),
@@ -51,9 +53,9 @@ internal data class OpenVikingSettings(
         if (enabled || baseUrl.isNotBlank()) normalizeBaseUrl(baseUrl)
         checkField(actorPeer.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")), "actorPeer")
         checkField(!requireCredential || secretRevision.isNotBlank(), "apiKey")
-        checkField(foregroundDeadlineMs in 500..15000, "foregroundDeadlineMs")
+        checkField(foregroundDeadlineMs in 500..45_000, "foregroundDeadlineMs")
         checkField(recallMaxTokens in 64..32000, "recallMaxTokens")
-        checkField(profileMaxTokens in 0..4000, "profileMaxTokens")
+        checkField(profileMaxTokens in 0..32_000, "profileMaxTokens")
         checkField(scoreThreshold.isFinite() && scoreThreshold in 0.0..1.0, "scoreThreshold")
         checkField(dedupTurns in 0..100, "dedupTurns")
         checkField(commitTokenThreshold in 256..64000, "commitTokenThreshold")
@@ -66,6 +68,8 @@ internal data class OpenVikingSettings(
         openVikingHash("v1\n${normalizeBaseUrl(baseUrl)}\n${actorPeer.trim()}\n$secretRevision")
 
     companion object {
+        const val DEFAULT_RECALL_MAX_TOKENS = 4_000
+
         fun normalizeBaseUrl(raw: String): String {
             val uri = try { URI(raw.trim()) } catch (_: Exception) { throw OpenVikingValidationException("baseUrl") }
             checkField(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank(), "baseUrl")

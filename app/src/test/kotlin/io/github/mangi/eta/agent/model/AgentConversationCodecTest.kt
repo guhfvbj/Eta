@@ -30,30 +30,38 @@ class AgentConversationCodecTest {
                 )
             )
 
-        val durable = AgentConversationCodec.durableMessage(assistant)
+        val durable = AgentConversationCodec.fromJsonObject(assistant)
         val replayed = AgentConversationCodec.toJsonObject(durable)
 
+        assertEquals(assistant.toString(), replayed.toString())
         assertEquals("先分析工具参数", replayed.getString("reasoning_content"))
         assertEquals("call-1", replayed.getJSONArray("tool_calls").getJSONObject(0).getString("id"))
     }
 
     @Test
-    fun durableImageObservationNeverPersistsBase64Payload() {
-        val message = AgentConversationCodec.durableMessage(
-            AgentConversationCodec.userMessage(
-                text = "屏幕观察",
-                images = listOf(
-                    AgentModelClient.ModelImage(
-                        reference = "data:image/png;base64,${"A".repeat(20_000)}",
-                        mimeType = "image/png",
-                        bytes = 15_000,
-                    )
-                ),
-            )
-        )
+    fun transcriptStoragePreservesEveryImageBlockVerbatim() {
+        val data = "data:image/png;base64,${"A".repeat(20_000)}"
+        val content = JSONArray()
+            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", data)))
+            .put(JSONObject().put("type", "input_image").put("image_url", data))
+            .put(JSONObject().put("type", "image").put("source", JSONObject().put("data", data)))
+        val message = JSONObject().put("role", "user").put("content", content)
+        val history = AgentConversationCodec.transcript(JSONArray().put(message), 0)
+        val restored = AgentConversationCodec.decodeTranscript(AgentConversationCodec.encodeTranscriptForStorage(history))
 
-        assertFalse(message.contentJson.contains("base64"))
-        assertTrue(message.contentJson.contains("未写入持久会话"))
+        assertEquals(content.toString(), restored.single().contentJson)
+        assertEquals(message.toString(), AgentConversationCodec.toJsonObject(restored.single()).toString())
+    }
+
+    @Test
+    fun blankReasoningIsOmittedInBothLiveAndDurableAssistantMessages() {
+        for (blank in listOf("", " \n", null, JSONObject.NULL)) {
+            val source = JSONObject().put("content", JSONObject.NULL).put("reasoning_content", blank)
+            val live = AgentConversationCodec.assistantHistoryMessage(source, emptyList())
+            val restored = AgentConversationCodec.toJsonObject(AgentConversationCodec.fromJsonObject(live))
+            assertFalse(live.has("reasoning_content"))
+            assertEquals(live.toString(), restored.toString())
+        }
     }
 
     @Test
@@ -123,7 +131,7 @@ class AgentConversationCodecTest {
         val history = AgentConversationCodec.assistantHistoryMessage(source, emptyList())
         assertTrue(ResponsesEphemeralState.outputItems(history) != null)
 
-        val stable = AgentConversationCodec.durableMessage(history)
+        val stable = AgentConversationCodec.fromJsonObject(history)
         val encoded = AgentConversationCodec.encodeTranscriptForStorage(listOf(stable))
         assertFalse(encoded.contains("opaque-secret"))
         assertFalse(encoded.contains("_eta_responses_output_items"))

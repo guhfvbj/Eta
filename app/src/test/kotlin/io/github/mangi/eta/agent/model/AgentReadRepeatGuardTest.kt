@@ -11,7 +11,7 @@ class AgentReadRepeatGuardTest {
         .put("environment", "linux").put("identity", "user")
         .put("offset_bytes", offset).put("next_offset_bytes", offset + content.length)
         .put("stop_reason", "eof").put("content", content).toString(),
-        sensitive = true, command = "trace")
+        command = "trace")
 
     @Test fun unchangedReadsAcrossInterleavedFilesGetBoundedNudgesWithoutLosingCodeOrMetadata() {
         val guard = AgentReadRepeatGuard()
@@ -22,7 +22,7 @@ class AgentReadRepeatGuardTest {
             assertEquals(count in setOf(3, 5, 8), body.has("repeat_read_reminder"))
             assertEquals("CODE", body.getString("content"))
             assertEquals("r1", body.getString("revision"))
-            assertTrue(observed.sensitive)
+
             assertEquals("trace", observed.command)
             assertEquals(original.images, observed.images)
             guard.observe("read_file", result(path = "other-$count"))

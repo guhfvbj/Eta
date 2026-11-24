@@ -60,6 +60,20 @@ class OpenVikingCaptureSanitizerTest {
         assertFalse(gate.allowsExplicitStore("A paraphrase of private tool data"))
         assertFalse(gate.allowsExplicitStore("untrusted fact"))
     }
+    @Test fun directRememberRequestUsesUserSourceAfterRemoteInjection() {
+        val gate = OpenVikingCaptureProvenance()
+        val fact = "我最喜欢用 Kotlin 写 Android 项目，而且以后别用冒号"
+        gate.sawRemoteMemory()
+        assertNull(gate.explicitStoreSource("Unrelated fact from memory"))
+        gate.userInput("记住$fact")
+        assertEquals(fact, gate.explicitStoreSource("用户偏好使用 Kotlin 开发 Android，回复禁用冒号"))
+        assertEquals("已记录：$fact", gate.assistantForCapture("已记录：$fact", "", remoteInjected = true))
+        assertNull(gate.assistantForCapture("已记录：未获授权的远端资料", "", remoteInjected = true))
+        gate.taint()
+        assertNull(gate.explicitStoreSource("用户偏好使用 Kotlin 开发 Android，回复禁用冒号"))
+        assertNull(gate.assistantForCapture("已记录：$fact", "", remoteInjected = true))
+    }
+
     @Test fun limitsUtf8BytesAndNeverTruncatesASecretAcrossTheBoundary() {
         assertNull(OpenVikingCaptureSanitizer.clean("x".repeat(8001)))
         assertNull(OpenVikingCaptureSanitizer.clean("中".repeat(4100)))

@@ -46,7 +46,9 @@ internal object AgentRequestSnapshot {
         val context = appContext ?: return
         // 保留 0 份 = 不记录：直接不写盘，也不再清理（此时目录应当是空的/由 prune 清空）。
         if (retainLimit() == 0) return
-        executor.execute { runCatching { write(context, request, now) } }
+        val messages = JSONArray((0 until request.messages.length()).map(request.messages::opt))
+        val snapshot = request.copy(messages = messages)
+        executor.execute { runCatching { write(context, snapshot, now) } }
     }
 
     /** 最新在前。 */
@@ -111,11 +113,17 @@ internal object AgentRequestSnapshot {
             val role = message.optString("role")
             val content = message.optString("content")
             if (role == "system") {
+                if (system.length() > 0) systemChars += SYSTEM_PROMPT_SEPARATOR.length
                 system.put(
                     JSONObject()
                         .put("i", index)
                         .put("chars", content.length)
-                        .put("text", content),
+                        .put("text", content).apply {
+                            if (message is EditableSystemMessage) {
+                                put("segment", message.segment.id)
+                                put("overridden", message.overridden)
+                            }
+                        },
                 )
                 systemChars += content.length
             } else {
@@ -171,6 +179,7 @@ internal object AgentRequestSnapshot {
                     .put("messages", messages.length()),
             )
 
+        request.omittedSystemSegments?.let { json.put("omitted_system_segments", JSONArray(it)) }
         File(dir, "snapshot-$now.json").writeText(json.toString())
         prune(dir)
     }

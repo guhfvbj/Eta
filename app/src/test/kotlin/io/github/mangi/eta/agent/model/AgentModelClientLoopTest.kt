@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model
 
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
 import io.github.mangi.eta.agent.runtime.AgentEvent
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
@@ -11,13 +12,50 @@ import io.github.mangi.eta.agent.device.RootAccessStatus
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentModelClientLoopTest {
+    @Test
+    fun resumedChatReplaysThePreviousWirePrefixVerbatim() {
+        val config = modelConfig().copy(deviceSensitiveReadTools = true)
+        val args = """{ "fixture": "first argument" }"""
+        val output = """{ "fixture": "exact tool result" }"""
+        val firstProvider = ScriptedProvider(
+            assistant(finishReason = "tool_calls", reasoning = "replayable reasoning", toolCalls = listOf(
+                toolCall("first", "get_device_environment", args),
+            )).put("content", JSONObject.NULL),
+            assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("second", "get_current_context", "{}"))),
+            assistant(content = "done", finishReason = "stop"),
+        )
+        val first = AgentModelClient.complete(
+            config, "What is this?", { AgentModelClient.ToolResult(output) },
+            images = listOf(AgentModelClient.ModelImage("data:image/png;base64,aW1hZ2U=", "image/png", 5)),
+            assistantScreenContext = "wakeup screen context", provider = firstProvider,
+        )
+        val history = AgentConversationCodec.decodeTranscript(
+            AgentConversationCodec.encodeTranscriptForStorage(first.contextSnapshot!!.messages),
+        )
+        val secondProvider = ScriptedProvider(assistant(content = "follow-up", finishReason = "stop"))
+        AgentModelClient.complete(config, "And now?", { error("Unexpected tool") }, history = history, provider = secondProvider)
+
+        val turnOne = OpenAiRequestMessages.forChatCompletions(firstProvider.requests.last())
+        val turnTwo = OpenAiRequestMessages.forChatCompletions(secondProvider.requests.single())
+        for (index in 0 until turnOne.length()) {
+            assertEquals(turnOne.getJSONObject(index).toString(), turnTwo.getJSONObject(index).toString())
+        }
+        val replayedUser = turnTwo.getJSONObject(1).getJSONArray("content")
+        assertEquals("data:image/png;base64,aW1hZ2U=", replayedUser.getJSONObject(1).getJSONObject("image_url").getString("url"))
+        assertTrue(replayedUser.getJSONObject(2).getString("text").endsWith("wakeup screen context"))
+        val replayedCall = turnTwo.getJSONObject(2)
+        assertEquals("replayable reasoning", replayedCall.getString("reasoning_content"))
+        assertEquals(args, AgentConversationCodec.parseToolCalls(replayedCall).single().argumentsJson)
+        assertEquals(output, turnTwo.getJSONObject(3).getString("content"))
+        assertFalse(turnTwo.getJSONObject(4).has("reasoning_content"))
+    }
+
     @Test
     fun longReadHeavyRunKeepsEveryPreviousRequestPrefixAndReturnsAnAnswer() {
         var prefix = emptyList<String>()
@@ -76,7 +114,7 @@ class AgentModelClientLoopTest {
     }
 
     @Test
-    fun rootProbeStatesKeepThePrefixStableUntilGrantActuallyChanges() {
+    fun rootProbeStatesKeepThePrefixStableThroughGrantChanges() {
         var root = RootAccessState(isChecking = true)
         val calls = mutableListOf<String>()
         val systems = mutableListOf<String>()
@@ -98,8 +136,8 @@ class AgentModelClientLoopTest {
             },
             { request, _ ->
                 record(request)
-                assertTrue(request.messages.toString().contains("Root 授权已确认"))
-                assertTrue(request.tools.toString().contains("set_setting"))
+                assertFalse(request.messages.toString().contains("Root 授权已确认"))
+                assertFalse(request.tools.toString().contains("set_setting"))
                 assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("root-command", "terminal", """{"command":"id -u","identity":"root"}""")))
             },
             { _, _ -> assistant(content = "已验证 Root", finishReason = "stop") },
@@ -116,10 +154,8 @@ class AgentModelClientLoopTest {
             capabilitiesProvider = { AgentToolCapabilities(rootAvailable = root.isGranted, rootState = root) },
         )
         assertEquals(listOf("context", "probe", "root-command"), calls)
-        // 检测中 → 超时都未授权：系统提示与工具目录逐字节不变；授权确认后才整体更新。
-        assertEquals(systems[0], systems[1])
-        assertEquals(toolLists[0], toolLists[1])
-        assertNotEquals(systems[1], systems[2])
+        assertEquals(1, systems.distinct().size)
+        assertEquals(1, toolLists.distinct().size)
     }
 
     @Test
@@ -232,26 +268,35 @@ class AgentModelClientLoopTest {
     }
 
     @Test
-    fun eachRoundUsesOneCapabilitySnapshotForToolAvailabilityAndPrompt() {
+    fun revokedRootBlocksDispatchWhileToolAndSystemDeclarationsStayFrozen() {
         var root = true
         var captures = 0
         val executed = mutableListOf<String>()
+        val systems = mutableListOf<String>()
+        val toolLists = mutableListOf<String>()
+        fun recordDeclarations(request: ProviderRequest) {
+            systems += (0 until request.messages.length()).map(request.messages::getJSONObject)
+                .filter { it.optString("role") == "system" }.joinToString()
+            toolLists += request.tools.toString()
+        }
         val provider = ScriptedProvider(listOf(
             { request, _ ->
-                assertTrue(request.tools.toString().contains("set_setting"))
-                assertTrue(request.messages.toString().contains("相关应用私有文件与数据库"))
+                recordDeclarations(request)
+                assertTrue("set_setting" in AgentToolDirectory.schemas(request.tools))
+                val rootRules = (0 until request.messages.length()).map(request.messages::getJSONObject)
+                    .filterIsInstance<EditableSystemMessage>().single { it.segment == SystemPromptSegment.ROOT_ACCESS }
+                assertTrue(rootRules.getString("content").contains("相关应用私有文件与数据库"))
                 assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("first", "get_current_context", "{}")))
             },
             { request, _ ->
-                assertFalse(request.tools.toString().contains("set_setting"))
-                assertFalse(request.messages.toString().contains("相关应用私有文件与数据库"))
-                assertTrue(request.messages.toString().contains("identity=user"))
-                assistant(finishReason = "tool_calls", toolCalls = listOf(
-                    toolCall("stale", "set_setting", "{}"),
-                ))
+                recordDeclarations(request)
+                assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("stale", "set_setting", "{}")))
             },
             { request, _ ->
-                assertTrue(request.messages.toString().contains("TOOL_NOT_AVAILABLE"))
+                recordDeclarations(request)
+                val rejected = request.messages.getJSONObjectFromEnd(1)
+                assertEquals("stale", rejected.getString("tool_call_id"))
+                assertEquals("ROOT_REQUIRED", JSONObject(rejected.getString("content")).getString("code"))
                 assistant(content = "完成", finishReason = "stop")
             },
         ))
@@ -270,8 +315,10 @@ class AgentModelClientLoopTest {
             },
         )
         assertEquals(listOf("first"), executed)
-        // 每轮一次目录快照，外加每个实际执行的目录工具一次执行前复核。
-        assertEquals(5, captures)
+        assertEquals(1, toolLists.distinct().size)
+        assertEquals(1, systems.distinct().size)
+        // One snapshot at run start, then a live check for each tool dispatch attempt.
+        assertEquals(3, captures)
     }
 
     @Test
@@ -315,8 +362,8 @@ class AgentModelClientLoopTest {
             },
         )
 
-        // 签名回合沿用上一轮的目录不再取快照；另一次来自工具执行前的可用性复核。
-        assertEquals(3, captures)
+        // One snapshot at run start and one live check before the signed tool call is dispatched.
+        assertEquals(2, captures)
     }
 
     @Test
@@ -582,7 +629,7 @@ class AgentModelClientLoopTest {
             provider.requests[1].roleSuffix(4),
         )
         assertFalse(result.transcript.any { it.contentJson.contains("base64") })
-        assertFalse(result.transcript.any { it.contentJson.contains("未写入持久会话") })
+        assertFalse(result.contextSnapshot!!.messages.any { it.contentJson.contains("base64") })
     }
 
     @Test

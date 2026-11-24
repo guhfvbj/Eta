@@ -94,6 +94,7 @@ internal object AnthropicMessagesProvider : AgentProviderClient {
         purpose: ProviderRequestPurpose = ProviderRequestPurpose.CHAT,
     ): JSONObject {
         val systemParts = mutableListOf<String>()
+        var hasEditableSystem = false
         val anthropicMessages = JSONArray()
         // 当前轮（最后一条真实用户消息之后）的助手消息都原样带回签名块：工具循环中逐轮保持
         // 同一前缀，缓存才能在每一轮续用；压缩指令消息不推进当前轮起点，以免丢失当前轮签名缓存。
@@ -109,7 +110,10 @@ internal object AnthropicMessagesProvider : AgentProviderClient {
             when (message.optString("role")) {
                 "system" -> providerMessageText(message.opt("content"))
                     .takeIf { it.isNotBlank() }
-                    ?.let(systemParts::add)
+                    ?.let {
+                        systemParts.add(it)
+                        if (message is EditableSystemMessage) hasEditableSystem = true
+                    }
                 "user" -> appendTurn(
                     anthropicMessages,
                     "user",
@@ -150,7 +154,8 @@ internal object AnthropicMessagesProvider : AgentProviderClient {
             .put("stream", true)
             .put("messages", anthropicMessages)
             .also { request ->
-                val system = systemParts.joinToString("\n\n").trim()
+                val joinedSystem = systemParts.joinToString(SYSTEM_PROMPT_SEPARATOR)
+                val system = if (hasEditableSystem) joinedSystem else joinedSystem.trim()
                 if (system.isNotBlank()) {
                     request.put("system", JSONArray().put(cacheBreakpoint(JSONObject().put("type", "text").put("text", system))))
                 }

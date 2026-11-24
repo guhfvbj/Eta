@@ -1,19 +1,33 @@
 package io.github.mangi.eta.agent.model
 
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
 import org.json.JSONObject
 
-/** 一条 system 消息属于哪一类：靠首行特征识别，用于快照页给人看的标签。 */
-internal enum class SystemSegmentKind {
+/** System message categories for snapshot labels and comparisons. */
+internal enum class SystemSegmentKind(val editableSegment: SystemPromptSegment? = null) {
+    BASE(SystemPromptSegment.BASE),
+    MODEL_IDENTITY(SystemPromptSegment.MODEL_IDENTITY),
+    CORE(SystemPromptSegment.CORE),
+    ROOT_ACCESS(SystemPromptSegment.ROOT_ACCESS),
+    GUI_SCREEN(SystemPromptSegment.GUI_SCREEN),
+    TERMINAL(SystemPromptSegment.TERMINAL),
+    TERMINAL_ENV(SystemPromptSegment.TERMINAL_ENV),
+    HOSTED_WEB_SEARCH(SystemPromptSegment.HOSTED_WEB_SEARCH),
+    WEB(SystemPromptSegment.WEB),
+    SUBAGENT(SystemPromptSegment.SUBAGENT),
+    MEMORY(SystemPromptSegment.MEMORY),
+    MEMORY_SNAPSHOT(SystemPromptSegment.MEMORY_SNAPSHOT),
+    OPENVIKING(SystemPromptSegment.OPENVIKING),
+    SKILLS_CATALOG(SystemPromptSegment.SKILLS_CATALOG),
+    SKILLS(SystemPromptSegment.SKILLS),
+    DEFERRED_TOOLS(SystemPromptSegment.DEFERRED_TOOLS),
+    OPENVIKING_IDENTITY(SystemPromptSegment.OPENVIKING_IDENTITY),
+    OPENVIKING_SOUL(SystemPromptSegment.OPENVIKING_SOUL),
     REVIEW,
     IDENTITY,
-    TERMINAL,
-    WEB,
-    MEMORY,
-    SKILL,
     CUSTOM_IDENTITY,
     CUSTOM_PERSONA,
     CUSTOM_INSTRUCTIONS,
-    BASE,
     OTHER,
 }
 
@@ -65,18 +79,39 @@ internal data class SnapshotDiff(
 
 internal object AgentSnapshotAnalysis {
 
+    private val kindsById = SystemSegmentKind.entries.mapNotNull { kind ->
+        kind.editableSegment?.let { it.id to kind }
+    }.toMap()
+
+    fun classifySegment(segment: JSONObject): SystemSegmentKind =
+        kindsById[segment.optString("segment")] ?: classifySegment(segment.optString("text"))
+
     fun classifySegment(text: String): SystemSegmentKind {
         val head = text.take(160)
         return when {
+            head.startsWith(AgentToolGroups.INDEX_HEADING) -> SystemSegmentKind.DEFERRED_TOOLS
             head.contains("后台经验复盘器") -> SystemSegmentKind.REVIEW
             head.startsWith("<custom_identity") -> SystemSegmentKind.CUSTOM_IDENTITY
             head.startsWith("<custom_persona") -> SystemSegmentKind.CUSTOM_PERSONA
             head.startsWith("<custom_instructions") -> SystemSegmentKind.CUSTOM_INSTRUCTIONS
             head.startsWith("持久记忆已启用") -> SystemSegmentKind.MEMORY
-            head.startsWith("已启用 Skills 索引") -> SystemSegmentKind.SKILL
+            head.startsWith("以下为本会话开始时的记忆快照") -> SystemSegmentKind.MEMORY_SNAPSHOT
+            head.startsWith("已启用 Skills 索引") -> SystemSegmentKind.SKILLS_CATALOG
+            head.startsWith("只把上面的索引当作目录") -> SystemSegmentKind.SKILLS
             head.startsWith("Eta 内置文件与终端工具") -> SystemSegmentKind.TERMINAL
-            head.startsWith("查找公开网页") || head.contains("浏览器") && head.contains("web_search") ->
-                SystemSegmentKind.WEB
+            head.startsWith("本次运行的命令和文件工具共用默认执行上下文") -> SystemSegmentKind.TERMINAL_ENV
+            head.startsWith("当前配置的模型：") -> SystemSegmentKind.MODEL_IDENTITY
+            head.startsWith("你可以回答日常问题") -> SystemSegmentKind.CORE
+            head.startsWith("当前尚未确认可用的设备 Root 授权") ||
+                head.startsWith("专用读取工具不存在或数据不足时") -> SystemSegmentKind.ROOT_ACCESS
+            head.startsWith("用户消息已附助理唤醒时的截图") -> SystemSegmentKind.GUI_SCREEN
+            head.startsWith("按后续人物设定交流") -> SystemSegmentKind.IDENTITY
+            head.startsWith("网页搜索使用当前 Provider 托管的") -> SystemSegmentKind.HOSTED_WEB_SEARCH
+            head.startsWith("查找公开网页") || head.startsWith("需要补充读取托管搜索") -> SystemSegmentKind.WEB
+            head.startsWith("独立多源取证") -> SystemSegmentKind.SUBAGENT
+            head.contains("<openviking_identity") -> SystemSegmentKind.OPENVIKING_IDENTITY
+            head.contains("<openviking_soul") -> SystemSegmentKind.OPENVIKING_SOUL
+            head.startsWith("OpenViking") -> SystemSegmentKind.OPENVIKING
             head.startsWith("你是 Eta。") -> SystemSegmentKind.IDENTITY
             head.startsWith("你是 Eta，") -> SystemSegmentKind.BASE
             else -> SystemSegmentKind.OTHER
@@ -118,10 +153,10 @@ internal object AgentSnapshotAnalysis {
             val a = afterSegments[kind]
             when {
                 b == null && a == null -> Unit
-                b == null && a != null -> changes += SegmentChange(kind, 0, a, SegmentChangeState.ADDED)
-                b != null && a == null -> changes += SegmentChange(kind, b, 0, SegmentChangeState.REMOVED)
+                b == null && a != null -> changes += SegmentChange(kind, 0, a.sumOf(String::length), SegmentChangeState.ADDED)
+                b != null && a == null -> changes += SegmentChange(kind, b.sumOf(String::length), 0, SegmentChangeState.REMOVED)
                 b != null && a != null -> if (b != a) {
-                    changes += SegmentChange(kind, b, a, SegmentChangeState.CHANGED)
+                    changes += SegmentChange(kind, b.sumOf(String::length), a.sumOf(String::length), SegmentChangeState.CHANGED)
                 } else {
                     unchanged++
                 }
@@ -132,11 +167,11 @@ internal object AgentSnapshotAnalysis {
         val afterTools = toolsOf(after)
         val removed = beforeTools.keys.filterNot(afterTools::containsKey).sorted()
         val added = afterTools.keys.filterNot(beforeTools::containsKey).sorted()
-        val rewritten = beforeTools.keys.filter { name ->
-            val oldChars = beforeTools[name] ?: return@filter false
-            val newChars = afterTools[name] ?: return@filter false
-            newChars != oldChars && kotlin.math.abs(newChars - oldChars) * 5 > oldChars
-        }.sorted().map { name -> ToolDescChange(name, beforeTools.getValue(name), afterTools.getValue(name)) }
+        val rewritten = beforeTools.keys.sorted().mapNotNull { name ->
+            val previous = beforeTools.getValue(name)
+            val next = afterTools[name] ?: return@mapNotNull null
+            if (previous == next) null else ToolDescChange(name, previous.length, next.length)
+        }
 
         return SnapshotDiff(
             systemCountBefore = beforeCounts?.optInt("system") ?: 0,
@@ -155,24 +190,23 @@ internal object AgentSnapshotAnalysis {
         )
     }
 
-    private fun segmentsByKind(json: JSONObject): Map<SystemSegmentKind, Int> {
-        val result = linkedMapOf<SystemSegmentKind, Int>()
+    private fun segmentsByKind(json: JSONObject): Map<SystemSegmentKind, List<String>> {
+        val result = linkedMapOf<SystemSegmentKind, MutableList<String>>()
         val system = json.optJSONArray("system") ?: return result
         for (index in 0 until system.length()) {
             val message = system.optJSONObject(index) ?: continue
-            val kind = classifySegment(message.optString("text"))
-            // 同类型多条时合并字数，避免同名段把列表撑长。
-            result[kind] = (result[kind] ?: 0) + message.optInt("chars")
+            val kind = classifySegment(message)
+            result.getOrPut(kind, ::mutableListOf).add(message.optString("text"))
         }
         return result
     }
 
-    private fun toolsOf(json: JSONObject): Map<String, Int> {
+    private fun toolsOf(json: JSONObject): Map<String, String> {
         val tools = json.optJSONArray("tools") ?: return emptyMap()
-        val map = linkedMapOf<String, Int>()
+        val map = linkedMapOf<String, String>()
         for (index in 0 until tools.length()) {
             val tool = tools.optJSONObject(index) ?: continue
-            map[tool.optString("name")] = tool.optInt("chars")
+            map[tool.optString("name")] = tool.optString("description")
         }
         return map
     }

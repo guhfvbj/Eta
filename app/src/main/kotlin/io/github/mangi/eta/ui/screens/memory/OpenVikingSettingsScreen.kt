@@ -1,21 +1,25 @@
 package io.github.mangi.eta.ui.screens.memory
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -38,7 +42,7 @@ import io.github.mangi.eta.ui.components.coui.CouiButtonRole
 import io.github.mangi.eta.ui.components.coui.CouiConfirmDialog
 import io.github.mangi.eta.ui.components.coui.CouiDropdownPreference
 import io.github.mangi.eta.ui.components.coui.CouiPreference
-import io.github.mangi.eta.ui.components.coui.CouiScaffoldPage
+import io.github.mangi.eta.ui.components.coui.CouiLazyScaffoldPage
 import io.github.mangi.eta.ui.components.coui.CouiSwitchPreference
 import io.github.mangi.eta.ui.components.coui.CouiTextField
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -56,119 +60,173 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 internal fun OpenVikingSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val store = remember { OpenVikingSettingsStore(context, scope) }
-    DisposableEffect(store) { onDispose { store.close() } }
-    when (LocalUiStyle.current) {
-        AppearanceUiStyle.COUI -> CouiScaffoldPage(
-            title = stringResource(R.string.openviking_settings_title), onBack = onBack,
-        ) { OpenVikingForm(store) }
-        AppearanceUiStyle.MIUIX -> MiuixScaffoldPage(
-            title = stringResource(R.string.openviking_settings_title), onBack = onBack,
-            modifier = Modifier.imePadding(),
-        ) { item(key = "openviking_form") { OpenVikingForm(store) } }
+    val store = remember(context, scope) { OpenVikingSettingsStore(context, scope) }
+    DisposableEffect(store) {
+        store.start()
+        onDispose { store.close() }
     }
+    OpenVikingSettingsPage(store, onBack)
 }
 
 @Composable
-private fun OpenVikingForm(store: OpenVikingSettingsStore) {
-    val state = store.state
-    val s = state.settings
-    var advanced by remember { mutableStateOf(false) }
+internal fun OpenVikingSettingsPage(store: OpenVikingSettingsStore, onBack: () -> Unit) {
+    val loaded by remember(store) { derivedStateOf { store.state.loaded } }
+    val enabled by remember(store) { derivedStateOf { store.state.settings.enabled } }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OVSection(stringResource(R.string.openviking_settings_title)) {
-            OVSwitch(stringResource(R.string.openviking_enabled), s.enabled, state.loaded && !state.busy,
-                stringResource(R.string.openviking_enabled_summary), store::setEnabled)
-        }
-        if (!state.loaded) OVNote(stringResource(R.string.openviking_loading))
-        AnimatedVisibility(visible = state.loaded && s.enabled) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OVNote(stringResource(R.string.openviking_capability_notice))
-                if (!state.parentMemoryEnabled) OVNote(stringResource(R.string.openviking_status_parent_disabled))
-                if (state.credentialUnavailable) OVNote(stringResource(R.string.openviking_credentials_unavailable))
-                OVSection(stringResource(R.string.openviking_basic)) {
-                    OVFields {
-                        OVField(stringResource(R.string.openviking_base_url), s.baseUrl) { if (!state.busy) store.edit(s.copy(baseUrl = it)) }
-                        OVField(stringResource(R.string.openviking_api_key), state.apiKey, secret = true) { if (!state.busy) store.editKey(it) }
-                        OVField(stringResource(R.string.openviking_actor_peer), s.actorPeer) { if (!state.busy) store.edit(s.copy(actorPeer = it)) }
+    val content: LazyListScope.() -> Unit = {
+        if (!loaded) {
+            item(key = "loading") {
+                OVNote(store.state.message ?: stringResource(R.string.openviking_loading))
+            }
+        } else {
+            item(key = "enabled") {
+                val state = store.state
+                OVSection(stringResource(R.string.openviking_settings_title)) {
+                    OVSwitch(
+                        stringResource(R.string.openviking_enabled), state.settings.enabled, !state.busy,
+                        stringResource(R.string.openviking_enabled_summary), store::setEnabled,
+                    )
+                }
+            }
+            if (enabled) {
+                item(key = "capability") {
+                    val state = store.state
+                    Column {
+                        OVNote(stringResource(R.string.openviking_capability_notice))
+                        if (!state.parentMemoryEnabled) OVNote(stringResource(R.string.openviking_status_parent_disabled))
+                        if (state.credentialUnavailable) OVNote(stringResource(R.string.openviking_credentials_unavailable))
                     }
                 }
-                OVNote(stringResource(R.string.openviking_identity_notice))
-                OVSection(stringResource(R.string.openviking_features)) {
-                    OVSwitch(stringResource(R.string.openviking_auto_recall), s.autoRecall, !state.busy) { store.edit(s.copy(autoRecall = it)) }
-                    OVSwitch(stringResource(R.string.openviking_profile_injection), s.profileInjection, !state.busy) { store.edit(s.copy(profileInjection = it)) }
-                    OVSwitch(stringResource(R.string.openviking_auto_capture), s.autoCapture, !state.busy,
-                        stringResource(R.string.openviking_capture_notice)) { store.edit(s.copy(autoCapture = it)) }
-                    OVSwitch(stringResource(R.string.openviking_tools_enabled), s.toolsEnabled, !state.busy) { store.edit(s.copy(toolsEnabled = it)) }
-                    OVSwitch(stringResource(R.string.openviking_allow_store), s.allowExplicitStore, !state.busy) { store.edit(s.copy(allowExplicitStore = it)) }
-                    OVSwitch(stringResource(R.string.openviking_allow_forget), s.allowForget, !state.busy) { store.edit(s.copy(allowForget = it)) }
-                }
-                OVSection(stringResource(R.string.openviking_connection_sync)) {
-                    val summary = openVikingSummaryText(LocalContext.current, s, state.status,
-                        state.apiKey.isNotBlank() && !state.credentialUnavailable, state.parentMemoryEnabled)
-                    OVNote(summary)
-                    OVNote(stringResource(R.string.openviking_sync_counts, state.status.queued, state.status.uncertain, state.status.evictedCount))
-                    if (state.status.lastSuccessAt > 0) OVNote(stringResource(R.string.openviking_last_sync,
-                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(state.status.lastSuccessAt))))
-                    if (state.status.uncertain > 0) OVNote(stringResource(R.string.openviking_uncertain_help))
-                    OVFields {
-                        OVButton(stringResource(R.string.openviking_test_connection), !state.busy, store::testConnection)
-                        OVButton(stringResource(R.string.openviking_sync_now), !state.busy, store::syncNow)
-                        OVButton(stringResource(R.string.openviking_refresh_status), !state.busy, store::refreshStatus)
-                        OVButton(stringResource(R.string.openviking_clear_key), !state.busy, { confirm = "key" })
-                        OVButton(stringResource(R.string.openviking_clear_local), !state.busy, { confirm = "local" })
+                item(key = "basic") {
+                    val state = store.state
+                    val s = state.settings
+                    OVSection(stringResource(R.string.openviking_basic)) {
+                        OVFields {
+                            OVField(stringResource(R.string.openviking_base_url), s.baseUrl) { store.edit { current -> current.copy(baseUrl = it) } }
+                            OVField(stringResource(R.string.openviking_api_key), state.apiKey, secret = true) { store.editKey(it) }
+                            OVField(stringResource(R.string.openviking_actor_peer), s.actorPeer) { store.edit { current -> current.copy(actorPeer = it) } }
+                        }
                     }
                 }
-                OVSection(stringResource(R.string.openviking_advanced)) {
-                    val toggleTitle = stringResource(if (advanced) R.string.openviking_collapse else R.string.openviking_expand)
-                    if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
-                        CouiPreference(title = toggleTitle, onClick = { advanced = !advanced })
-                    } else BasicComponent(title = toggleTitle, onClick = { advanced = !advanced })
-                    AnimatedVisibility(visible = advanced) {
-                        Column {
+                item(key = "identity") { OVNote(stringResource(R.string.openviking_identity_notice)) }
+                item(key = "features") {
+                    val state = store.state
+                    val s = state.settings
+                    OVSection(stringResource(R.string.openviking_features)) {
+                        OVSwitch(stringResource(R.string.openviking_auto_recall), s.autoRecall, !state.busy) { store.edit { current -> current.copy(autoRecall = it) } }
+                        OVSwitch(stringResource(R.string.openviking_profile_injection), s.profileInjection, !state.busy) { store.edit { current -> current.copy(profileInjection = it) } }
+                        OVSwitch(stringResource(R.string.openviking_persona_prompt), s.soulPromptEnabled, !state.busy,
+                            stringResource(R.string.openviking_persona_prompt_summary), store::setSoulPromptEnabled)
+                        OVSwitch(stringResource(R.string.openviking_auto_capture), s.autoCapture, !state.busy,
+                            stringResource(R.string.openviking_capture_notice)) { store.edit { current -> current.copy(autoCapture = it) } }
+                        OVSwitch(stringResource(R.string.openviking_tools_enabled), s.toolsEnabled, !state.busy) { store.edit { current -> current.copy(toolsEnabled = it) } }
+                        OVSwitch(stringResource(R.string.openviking_allow_store), s.allowExplicitStore, !state.busy) { store.edit { current -> current.copy(allowExplicitStore = it) } }
+                        OVSwitch(stringResource(R.string.openviking_allow_forget), s.allowForget, !state.busy) { store.edit { current -> current.copy(allowForget = it) } }
+                    }
+                }
+                item(key = "sync") {
+                    val state = store.state
+                    val s = state.settings
+                    OVSection(stringResource(R.string.openviking_connection_sync)) {
+                        OVSwitch(stringResource(R.string.openviking_allow_metered_sync), s.allowMeteredSync, !state.busy) {
+                            store.edit { current -> current.copy(allowMeteredSync = it) }
+                        }
+                        val summary = openVikingSummaryText(LocalContext.current, s, state.status,
+                            state.apiKey.isNotBlank() && !state.credentialUnavailable, state.parentMemoryEnabled)
+                        OVNote(summary)
+                        OVNote(stringResource(R.string.openviking_sync_counts, state.status.queued, state.status.uncertain, state.status.evictedCount))
+                        if (state.status.lastSuccessAt > 0) {
+                            val timestamp = state.status.lastSuccessAt
+                            val configuration = LocalConfiguration.current
+                            val formatted = remember(timestamp, configuration) {
+                                java.text.DateFormat.getDateTimeInstance().format(java.util.Date(timestamp))
+                            }
+                            OVNote(stringResource(R.string.openviking_last_sync, formatted))
+                        }
+                        if (state.status.uncertain > 0) OVNote(stringResource(R.string.openviking_uncertain_help))
+                        OVFields {
+                            OVButton(stringResource(R.string.openviking_test_connection), !state.busy, store::testConnection)
+                            OVButton(stringResource(R.string.openviking_sync_now), !state.busy, store::syncNow)
+                            OVButton(stringResource(R.string.openviking_refresh_status), !state.busy, store::refreshStatus)
+                            OVButton(stringResource(R.string.openviking_clear_key), !state.busy, { confirm = "key" })
+                            OVButton(stringResource(R.string.openviking_clear_local), !state.busy, { confirm = "local" })
+                        }
+                    }
+                }
+                item(key = "advanced") {
+                    OVSection(stringResource(R.string.openviking_advanced)) {
+                        val toggleTitle = stringResource(if (advanced) R.string.openviking_collapse else R.string.openviking_expand)
+                        if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                            CouiPreference(title = toggleTitle, onClick = { advanced = !advanced })
+                        } else BasicComponent(title = toggleTitle, onClick = { advanced = !advanced })
+                        if (advanced) {
+                            val state = store.state
+                            val s = state.settings
                             OVChoice(stringResource(R.string.openviking_peer_scope),
                                 listOf(stringResource(R.string.openviking_scope_actor), stringResource(R.string.openviking_scope_all)), s.peerScope.ordinal) {
-                                if (!state.busy) store.edit(s.copy(peerScope = OpenVikingPeerScope.entries[it]))
+                                store.edit { current -> current.copy(peerScope = OpenVikingPeerScope.entries[it]) }
                             }
                             OVChoice(stringResource(R.string.openviking_query_expansion),
                                 listOf(stringResource(R.string.openviking_off), stringResource(R.string.openviking_auto)), s.queryExpansion.ordinal) {
-                                if (!state.busy) store.edit(s.copy(queryExpansion = OpenVikingQueryExpansion.entries[it]))
+                                store.edit { current -> current.copy(queryExpansion = OpenVikingQueryExpansion.entries[it]) }
                             }
                             OVChoice(stringResource(R.string.openviking_rewrite),
                                 listOf(stringResource(R.string.openviking_off), stringResource(R.string.openviking_auto), stringResource(R.string.openviking_on)), s.rewrite.ordinal) {
-                                if (!state.busy) store.edit(s.copy(rewrite = OpenVikingRewriteMode.entries[it]))
+                                store.edit { current -> current.copy(rewrite = OpenVikingRewriteMode.entries[it]) }
+                            }
+                            if (s.rewrite != OpenVikingRewriteMode.OFF) {
+                                OVNote(stringResource(R.string.openviking_rewrite_deadline_hint))
                             }
                             OVChoice(stringResource(R.string.openviking_purpose),
                                 listOf(stringResource(R.string.openviking_purpose_chat), stringResource(R.string.openviking_purpose_coding)), s.purpose.ordinal) {
-                                if (!state.busy) store.edit(s.copy(purpose = OpenVikingPurpose.entries[it]))
+                                store.edit { current -> current.copy(purpose = OpenVikingPurpose.entries[it]) }
                             }
                             OVSwitch(stringResource(R.string.openviking_capture_assistant), s.captureAssistantReplies, !state.busy,
-                                stringResource(R.string.openviking_capture_assistant_summary)) { store.edit(s.copy(captureAssistantReplies = it)) }
-                            OVFields {
-                                for ((field, resource) in openVikingNumericFields) {
-                                    OVField(stringResource(resource), state.numericDrafts[field].orEmpty()) { if (!state.busy) store.editNumber(field, it) }
-                                }
+                                stringResource(R.string.openviking_capture_assistant_summary)) { store.edit { current -> current.copy(captureAssistantReplies = it) } }
+                        }
+                    }
+                }
+                if (advanced) {
+                    items(openVikingNumericFields, key = { it.first }, contentType = { "numeric" }) { (field, resource) ->
+                        val state = store.state
+                        OVFields {
+                            OVField(stringResource(resource), state.numericDrafts[field].orEmpty()) {
+                                store.editNumber(field, it)
                             }
                         }
                     }
                 }
             }
-        }
-        OVFields {
-            OVButton(stringResource(if (state.busy) R.string.openviking_working else R.string.openviking_save),
-                state.loaded && !state.busy, store::save, primary = true)
-            state.message?.let { OVNote(it) }
+            item(key = "save") {
+                val state = store.state
+                OVFields {
+                    OVButton(
+                        stringResource(if (state.busy) R.string.openviking_working else R.string.openviking_save),
+                        !state.busy, store::save, primary = true,
+                    )
+                    state.message?.let { OVNote(it) }
+                }
+            }
         }
     }
+    val title = stringResource(R.string.openviking_settings_title)
+    when (LocalUiStyle.current) {
+        AppearanceUiStyle.COUI -> CouiLazyScaffoldPage(title = title, onBack = onBack, content = content)
+        AppearanceUiStyle.MIUIX -> MiuixScaffoldPage(
+            title = title, onBack = onBack, modifier = Modifier.imePadding(), content = content,
+        )
+    }
     confirm?.let { action ->
-        val title = stringResource(if (action == "key") R.string.openviking_clear_key else R.string.openviking_clear_local)
+        val state = store.state
+        val dialogTitle = stringResource(if (action == "key") R.string.openviking_clear_key else R.string.openviking_clear_local)
         val message = stringResource(if (action == "key") R.string.openviking_clear_key_confirm else R.string.openviking_clear_local_confirm)
         val onConfirm: () -> Unit = { confirm = null; if (action == "key") store.clearKey() else store.clearLocalCache() }
         if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
-            CouiConfirmDialog(visible = true, title = title, message = message, confirmText = title,
+            CouiConfirmDialog(visible = true, title = dialogTitle, message = message, confirmText = dialogTitle,
                 confirmEnabled = !state.busy, destructive = true, onConfirm = onConfirm, onDismissRequest = { confirm = null })
-        } else WindowDialog(show = true, title = title, summary = message, onDismissRequest = { confirm = null }) {
-            MiuixDialogActions(confirmText = title, destructive = true, confirmEnabled = !state.busy,
+        } else WindowDialog(show = true, title = dialogTitle, summary = message, onDismissRequest = { confirm = null }) {
+            MiuixDialogActions(confirmText = dialogTitle, destructive = true, confirmEnabled = !state.busy,
                 onCancel = { confirm = null }, onConfirm = onConfirm)
         }
     }
@@ -217,7 +275,7 @@ private fun OVFields(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun OVField(label: String, value: String, secret: Boolean = false, onChange: (String) -> Unit) {
     var visible by remember { mutableStateOf(false) }
-    val transformation = if (secret && !visible) PasswordVisualTransformation() else VisualTransformation.None
+    val transformation = if (secret && !visible) remember { PasswordVisualTransformation() } else VisualTransformation.None
     val keyboard = if (secret) KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password) else KeyboardOptions.Default
     if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
         CouiTextField(value = value, onValueChange = onChange, label = label, visualTransformation = transformation, keyboardOptions = keyboard)

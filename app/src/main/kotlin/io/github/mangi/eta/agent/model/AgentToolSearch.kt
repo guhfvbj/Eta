@@ -1,8 +1,11 @@
 package io.github.mangi.eta.agent.model
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /**
  * 工具级关键词搜索（设计移植自 ZCode 的 ToolSearch 本地投影）：
- * 对未打开的 MCP 服务器工具按名字/描述评分排序，命中后下一轮开放所属服务器。
+ * 对延迟工具按名字与描述评分排序，命中后开放所属组。
  *
  * 候选范围由调用方按策略和投影过滤，这里只做纯文本匹配。
  *
@@ -132,3 +135,34 @@ internal object AgentToolSearch {
     }
 }
 
+internal object AgentToolSearchCatalog {
+    const val SEARCH = "tools_search"
+
+    fun schema(): JSONObject = AgentToolSchema.function(
+        SEARCH,
+        "Search deferred tools by keywords or select:name1,name2. Matches load their groups and " +
+            "return parameter documentation for tool_call.",
+        JSONObject().put("type", "object")
+            .put("properties", JSONObject()
+                .put("query", JSONObject().put("type", "string"))
+                .put("max_results", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 20)))
+            .put("required", JSONArray().put("query"))
+            .put("additionalProperties", false),
+    )
+
+    fun result(
+        hits: List<AgentToolSearch.Hit>,
+        groups: Map<String, AgentToolGroup>,
+        docs: JSONArray,
+    ): JSONObject {
+        val matches = JSONArray()
+        val usage = JSONObject()
+        hits.groupBy { it.groupId }.forEach { (id, groupHits) ->
+            matches.put(JSONObject().put("group", id).put("group_label", groups.getValue(id).label)
+                .put("matched_tools", JSONArray(groupHits.map { it.name })))
+            AgentToolGroups.groupUsage(id)?.let { usage.put(id, it) }
+        }
+        return JSONObject().put("ok", true).put("matches", matches).put("tool_docs", docs)
+            .put("usage", usage).put("available", "now").put("call_via", AgentToolGroupCatalog.CALL)
+    }
+}

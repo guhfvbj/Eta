@@ -1,6 +1,7 @@
 package io.github.mangi.eta.ui.screens.tasks
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,13 +21,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.awaitCancellation
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.automation.AgentTaskScheduler
 import io.github.mangi.eta.agent.automation.AgentTaskTools
+import io.github.mangi.eta.data.db.AgentTaskDao
 import io.github.mangi.eta.data.db.AgentTaskEntity
 import io.github.mangi.eta.data.db.AgentTaskRunEntity
 import io.github.mangi.eta.data.db.EtaDatabase
@@ -56,6 +60,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -69,15 +74,17 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun AgentTasksScreen(onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
-    val dao = remember { EtaDatabase.get(context).agentTaskDao() }
-    val tasks by dao.observeTasks().collectAsState(initial = emptyList())
-    val runs by dao.observeRuns().collectAsState(initial = emptyList())
+    val dao by produceState<AgentTaskDao?>(null, context) {
+        value = withContext(Dispatchers.IO) { EtaDatabase.get(context).agentTaskDao() }
+    }
+    val taskFlow = remember(dao) { dao?.observeTasks() }
+    val tasks = taskFlow?.collectAsStateWithLifecycle(initialValue = emptyList())?.value.orEmpty()
     val scope = rememberCoroutineScope()
     var triggers by remember { mutableStateOf<List<TaskTriggerUi>>(emptyList()) }
     var selectedTrigger by remember { mutableStateOf<TaskTriggerUi?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var notice by remember { mutableStateOf<String?>(null) }
-    var openedTaskId by remember { mutableStateOf<String?>(null) }
+    var openedTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     fun execute(tool: String, args: JSONObject, onSuccess: (() -> Unit)? = null) {
         scope.launch(Dispatchers.IO) {
             val result = JSONObject(AgentTaskTools(context).execute(tool, args))
@@ -101,11 +108,16 @@ internal fun AgentTasksScreen(onBack: () -> Unit) {
         }
     }
     val openedTask = openedTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
+    BackHandler(enabled = openedTask != null) { openedTaskId = null }
     if (openedTask != null) {
+        val runFlow = remember(dao, openedTask.id) {
+            dao?.observeRuns()?.map { runs -> runs.filter { it.taskId == openedTask.id }.take(3) }
+        }
+        val recentRuns = runFlow?.collectAsStateWithLifecycle(initialValue = emptyList())?.value.orEmpty()
         AgentTaskDetailPage(
             context = context,
             task = openedTask,
-            recentRuns = runs.filter { it.taskId == openedTask.id }.take(3),
+            recentRuns = recentRuns,
             notice = notice,
             onBack = { openedTaskId = null },
             onEnabledChange = { enabled ->

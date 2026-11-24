@@ -12,12 +12,15 @@ import io.github.mangi.eta.agent.device.AgentNotificationHistoryService
 import io.github.mangi.eta.agent.device.RootAccessState
 import io.github.mangi.eta.agent.device.RootAccess
 import java.util.Locale
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import org.json.JSONArray
 
 /** 每轮冻结的运行条件；不包含用户开关，也不触发授权请求。 */
+@Serializable
 internal data class AgentToolCapabilities(
     val rootAvailable: Boolean,
-    val rootState: RootAccessState? = null,
+    @Transient val rootState: RootAccessState? = null,
     val lsposedAvailable: Boolean = false,
     val accessibilityAvailable: Boolean = true,
     val accessibilityRecoveryAvailable: Boolean = false,

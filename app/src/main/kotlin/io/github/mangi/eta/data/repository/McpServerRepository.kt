@@ -1,6 +1,7 @@
 package io.github.mangi.eta.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.db.toDomain
 import io.github.mangi.eta.data.db.toEntity
@@ -71,27 +72,53 @@ internal object McpServerRepository {
         }
     }
 
+    /** 更新发现缓存时保留发现期间用户修改的工具选择。 */
+    suspend fun updateDiscovery(
+        source: McpServerSetting,
+        discovered: McpServerSetting,
+        discoveredToken: String?,
+    ): McpServerSetting? = EtaDatabase.get(context()).withTransaction {
+        val current = serverById(source.id) ?: return@withTransaction null
+        if (current.url != source.url || current.protocolMode != source.protocolMode ||
+            current.authorizationType != source.authorizationType || bearerToken(source.id) != discoveredToken ||
+            current.lastRefreshedAt != source.lastRefreshedAt
+        ) return@withTransaction null
+        val names = discovered.tools.mapTo(hashSetOf()) { it.name }
+        current.copy(
+            tools = discovered.tools,
+            enabledToolNames = current.enabledToolNames.intersect(names),
+            lastRefreshedAt = discovered.lastRefreshedAt,
+            lastProtocolVersion = discovered.lastProtocolVersion,
+            toolsExpireAt = discovered.toolsExpireAt,
+        ).also { dao().update(it.toEntity()) }
+    }
+
     suspend fun setToolEnabled(serverId: String, toolName: String, enabled: Boolean) {
-        val server = requireNotNull(serverById(serverId)) { "MCP 服务器不存在" }
-        val names = server.enabledToolNames.toMutableSet()
-        if (enabled) names += toolName else names -= toolName
-        update(server.copy(enabledToolNames = names))
+        EtaDatabase.get(context()).withTransaction {
+            val server = requireNotNull(serverById(serverId)) { "MCP 服务器不存在" }
+            val names = if (enabled) server.enabledToolNames + toolName else server.enabledToolNames - toolName
+            update(server.copy(enabledToolNames = names))
+        }
     }
 
     suspend fun setAllToolsEnabled(serverId: String, enabled: Boolean) {
-        val server = requireNotNull(serverById(serverId)) { "MCP 服务器不存在" }
-        val names = if (enabled) server.tools.mapTo(linkedSetOf()) { it.name } else emptySet()
-        update(server.copy(enabledToolNames = names))
+        EtaDatabase.get(context()).withTransaction {
+            val server = requireNotNull(serverById(serverId)) { "MCP 服务器不存在" }
+            update(server.copy(enabledToolNames = toolSelection(server, enabled)))
+        }
     }
 
     suspend fun setAllServersToolsEnabled(enabled: Boolean) {
-        servers().forEach { server ->
-            val names = if (enabled) server.tools.mapTo(linkedSetOf()) { it.name } else emptySet()
-            if (names != server.enabledToolNames) {
-                update(server.copy(enabledToolNames = names))
+        EtaDatabase.get(context()).withTransaction {
+            servers().forEach { server ->
+                val names = toolSelection(server, enabled)
+                if (names != server.enabledToolNames) update(server.copy(enabledToolNames = names))
             }
         }
     }
+
+    private fun toolSelection(server: McpServerSetting, enabled: Boolean): Set<String> =
+        if (enabled) server.tools.mapTo(linkedSetOf()) { it.name } else emptySet()
 
     suspend fun delete(serverId: String) {
         val previous = requireNotNull(serverById(serverId)) { "MCP 服务器不存在" }

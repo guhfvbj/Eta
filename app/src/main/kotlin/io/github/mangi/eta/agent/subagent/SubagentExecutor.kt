@@ -1,7 +1,6 @@
 package io.github.mangi.eta.agent.subagent
 
 import android.os.SystemClock
-import io.github.mangi.eta.agent.mcp.McpProgressiveLoader
 import io.github.mangi.eta.agent.mcp.McpRunSnapshot
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
 import io.github.mangi.eta.agent.model.AgentContextCompactor
@@ -20,7 +19,6 @@ import io.github.mangi.eta.agent.runtime.AgentTokenUsage
 import io.github.mangi.eta.agent.skill.SkillContext
 import io.github.mangi.eta.agent.terminal.TerminalExecutionContext
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
-import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.model.ReasoningEffort
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
@@ -38,7 +36,6 @@ internal class SubagentExecutor(
     private val skillContext: SkillContext,
     private val memoryContext: AgentMemoryContext,
     private val mcpSnapshot: McpRunSnapshot,
-    private val mcpLoadingMode: String,
     private val executionContext: TerminalExecutionContext?,
     private val onProgress: (AgentEvent.SubagentProgress) -> Unit,
     private val nanoTime: () -> Long = System::nanoTime,
@@ -47,8 +44,6 @@ internal class SubagentExecutor(
     private val onSessionChanged: () -> Unit = {},
     private val openVikingToolNames: Set<String> = emptySet(),
 ) {
-    private val progressiveMcp = mcpLoadingMode != Prefs.Keys.MCP_LOADING_MODE_OFF
-    private val mcpSearchEnabled = mcpLoadingMode == Prefs.Keys.MCP_LOADING_MODE_SEARCH
     private val latestSnapshots = ConcurrentHashMap<String, String>()
 
     fun latestSnapshotJson(toolCallId: String): String? = latestSnapshots[toolCallId]
@@ -151,19 +146,13 @@ internal class SubagentExecutor(
 
         publishSnapshot(force = true)
 
-        val subagentMcpLoader = McpProgressiveLoader(
-            mcpSnapshot, entry.openedMcpGroups, mcpSearchEnabled, profile::isToolAllowed,
-        )
         val childToolExecutor = AgentModelClient.ToolExecutor { subCall ->
             if (subCall.name in io.github.mangi.eta.agent.model.AgentOpenVikingToolCatalog.names &&
                 (subCall.name !in openVikingToolNames || subCall.name in io.github.mangi.eta.agent.model.AgentOpenVikingToolCatalog.writes)) {
                 return@ToolExecutor errorResult("OPENVIKING_SUBAGENT_BLOCKED", "此子会话不可使用该远端记忆工具")
             }
             childController.throwIfCancelled()
-            // 导航工具由已授权的 MCP 组派生，不走 Profile 的普通工具白名单，也不触碰父 Agent 的加载状态。
-            if (progressiveMcp && subCall.name in McpProgressiveLoader.names) {
-                subagentMcpLoader.execute(subCall)
-            } else if (!profile.isToolAllowed(subCall.name)) {
+            if (!profile.isToolAllowed(subCall.name)) {
                 AgentModelClient.ToolResult(
                     content = JSONObject()
                         .put("ok", false)
@@ -239,8 +228,8 @@ internal class SubagentExecutor(
             return try {
                 AgentConversationCodec.transcript(AgentContextCompactor(subagentConfig,
                     provider, childController, historyToolAvailable = false,
-                    dynamicMcpGroupsProvider = { mcpSnapshot.deferredGroups(profile::isToolAllowed) },
-                ).fallbackCompact(messages, 0, emptySet()), 0)
+                    dynamicToolGroups = mcpSnapshot.deferredGroups(),
+                ).fallbackCompact(messages, 0), 0)
             } catch (failure: AgentModelFailure) {
                 if (failure.code !in setOf("CONTEXT_NO_REDUCTION", "CONTEXT_NOT_COMPACTABLE")) throw failure
                 history.map { it.copy(reasoningContent = "") }
@@ -261,17 +250,12 @@ internal class SubagentExecutor(
                 skillContext = skillContext,
                 memoryContext = memoryContext,
                 openVikingToolNames = openVikingToolNames.intersect(io.github.mangi.eta.agent.model.AgentOpenVikingToolCatalog.reads),
-                additionalTools = if (progressiveMcp) JSONArray() else {
-                    profile.filterTools(JSONArray().also(mcpSnapshot::appendModelTools))
-                },
                 executionContext = executionContext,
                 capabilitiesProvider = capabilitiesProvider,
                 sessionId = "$conversationKey-$subagentId",
                 operationId = "${toolCall.id}-$subagentId",
                 toolFilter = profile::filterTools,
-                mcpProjection = if (progressiveMcp) mcpSnapshot else null,
-                mcpSearchEnabled = mcpSearchEnabled,
-                openedMcpGroupsProvider = { entry.openedMcpGroups.toSet() },
+                mcpProjection = mcpSnapshot,
                 maxToolRounds = maxToolRounds.coerceAtLeast(1),
                 initialTokenBaseline = entry.tokenBaseline,
                 onContextSnapshot = { checkpoint ->

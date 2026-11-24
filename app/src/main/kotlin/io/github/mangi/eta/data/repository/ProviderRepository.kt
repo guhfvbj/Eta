@@ -221,6 +221,12 @@ internal object ProviderRepository {
     }
 
     suspend fun repairSelection(): Settings {
+        val selected = currentSelection()
+        SettingsDataStore.setSelection(selected.selectedProviderId, selected.selectedModelId)
+        return selected
+    }
+
+    suspend fun currentSelection(): Settings {
         val providers = allProviders()
         val settings = SettingsDataStore.settings()
         val selectedProvider = providers.firstOrNull { it.id == settings.selectedProviderId && it.isEnabled }
@@ -233,12 +239,10 @@ internal object ProviderRepository {
             SettingsDataStore.selectedModelIdForProvider(it.id)
         }
         val selectedModel = activeModel ?: selectedProvider?.selectedOrFirstModel(rememberedModelId)
-        val repaired = settings.copy(
+        return settings.copy(
             selectedProviderId = selectedProvider?.id,
             selectedModelId = selectedModel?.id,
         )
-        SettingsDataStore.setSelection(repaired.selectedProviderId, repaired.selectedModelId)
-        return repaired
     }
 
     fun newId(): String = UUID.randomUUID().toString()

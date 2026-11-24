@@ -26,8 +26,10 @@ internal object McpServerManager {
         val server = requireNotNull(McpServerRepository.serverById(serverId)) {
             "MCP 服务器不存在"
         }
-        val refreshed = discover(server, McpServerRepository.bearerToken(serverId))
-        McpServerRepository.update(refreshed)
-        return refreshed
+        val token = McpServerRepository.bearerToken(serverId)
+        val refreshed = discover(server, token)
+        return requireNotNull(McpServerRepository.updateDiscovery(server, refreshed, token)) {
+            "MCP 服务器配置已变化，请重新刷新"
+        }
     }
 }

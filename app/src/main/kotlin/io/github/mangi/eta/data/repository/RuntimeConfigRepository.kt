@@ -242,9 +242,11 @@ internal object RuntimeConfigRepository {
         ProviderRepository.repairSelection()
     }
 
-    suspend fun currentRuntimeConfig(): AgentModelClient.ModelConfig? {
-        ProviderRepository.ensureBuiltInsMerged()
-        val settings = ProviderRepository.repairSelection()
+    suspend fun currentRuntimeConfig(readOnly: Boolean = false): AgentModelClient.ModelConfig? {
+        val settings = if (readOnly) ProviderRepository.currentSelection() else {
+            ProviderRepository.ensureBuiltInsMerged()
+            ProviderRepository.repairSelection()
+        }
         val provider = settings.selectedProviderId?.let { ProviderRepository.providerById(it) } ?: return null
         val model = provider.selectedOrFirstModel(settings.selectedModelId) ?: return null
         return buildRuntimeConfig(provider, model)

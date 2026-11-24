@@ -1,9 +1,7 @@
 package io.github.mangi.eta.agent.subagent
 
 import android.app.Application
-import io.github.mangi.eta.agent.mcp.AgentToolSearchCatalog
-import io.github.mangi.eta.agent.mcp.McpGroupCatalog
-import io.github.mangi.eta.agent.mcp.McpProgressiveLoader
+import io.github.mangi.eta.agent.model.AgentToolGroupCatalog
 import io.github.mangi.eta.agent.mcp.McpRunSnapshot
 import io.github.mangi.eta.agent.mcp.McpRunTool
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
@@ -20,9 +18,6 @@ import io.github.mangi.eta.agent.model.ProviderCapabilities
 import io.github.mangi.eta.agent.model.ProviderEvent
 import io.github.mangi.eta.agent.model.ProviderRequest
 import io.github.mangi.eta.agent.model.ProviderResponse
-import io.github.mangi.eta.agent.prompt.AgentToolPolicy
-import io.github.mangi.eta.agent.prompt.AgentToolPolicyStore
-import io.github.mangi.eta.agent.prompt.ToolPolicyMode
 import io.github.mangi.eta.agent.runtime.AgentEvent
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.runtime.AgentRunCancelledException
@@ -60,12 +55,12 @@ class SubagentTest {
     @Test
     fun parentCancellationPreservesEarlierAndPartialChildSessionsAcrossProcessRestore() {
         val key = UUID.randomUUID().toString()
-        val completed = executeSubagent(subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { response() }))
+        val completed = executeSubagent(subagentExecutor(key, provider { response() }))
             .getString("subagent_id")
         val controller = AgentRunController()
         val progress = mutableListOf<AgentEvent.SubagentProgress>()
         var persisted = AgentConversationRuntimeState()
-        val interrupted = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF,
+        val interrupted = subagentExecutor(key,
             provider { response(toolCall("read_file", id = "partial-read")) },
             AgentModelClient.ToolExecutor {
                 controller.cancel()
@@ -88,7 +83,7 @@ class SubagentTest {
         SubagentSessionStore.restore(key, snapshot.subagents)
         for (id in listOf(completed, partial.subagentId)) {
             assertFalse(session(key, id).running.get())
-            val resumed = executeSubagent(subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { request ->
+            val resumed = executeSubagent(subagentExecutor(key, provider { request ->
                 if (id == partial.subagentId) assertTrue(request.toolContents().any { it.contains("TOOL_INTERRUPTED") })
                 response()
             }), type = null, resume = id)
@@ -100,7 +95,6 @@ class SubagentTest {
     private val sibling = mcpTool("one", "Calendar", "deleteEvent")
     private val second = mcpTool("two", "Documents", "readDocument")
     private val mcpSnapshot = McpRunSnapshot(listOf(first, sibling, second))
-    private val progressiveModes = listOf(Prefs.Keys.MCP_LOADING_MODE_SEARCH, Prefs.Keys.MCP_LOADING_MODE_GROUP)
 
     @Before
     fun setUp() {
@@ -129,7 +123,7 @@ class SubagentTest {
         for ((capabilities, requested, expected) in cases) {
             for (explicit in listOf(false, true)) {
                 var calls = 0
-                val executor = subagentExecutor(UUID.randomUUID().toString(), Prefs.Keys.MCP_LOADING_MODE_OFF,
+                val executor = subagentExecutor(UUID.randomUUID().toString(),
                     provider { request ->
                         calls++
                         assertEquals(expected, request.config.reasoningEffort)
@@ -146,7 +140,7 @@ class SubagentTest {
     @Test
     fun unknownEffortFailsBeforeCreatingASessionOrLoadingConfig() {
         val key = UUID.randomUUID().toString()
-        val executor = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { error("must not launch") },
+        val executor = subagentExecutor(key, provider { error("must not launch") },
             configTransform = { error("must not load config") })
         for (effort in listOf("turbo", "", JSONObject.NULL, 3)) {
             val args = JSONObject().put("prompt", "task").put("description", "invalid effort").put("reasoning_effort", effort)
@@ -159,9 +153,9 @@ class SubagentTest {
     @Test
     fun nonBlankResumeIgnoresTheTypeAndRetainsTheOriginalToolPermissions() {
         val key = UUID.randomUUID().toString()
-        val original = executeSubagent(subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { response() }),
+        val original = executeSubagent(subagentExecutor(key, provider { response() }),
             type = SubagentProfile.TYPE_EXPLORE).getString("subagent_id")
-        val executor = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { request ->
+        val executor = subagentExecutor(key, provider { request ->
             assertFalse("terminal" in request.tools.toolNames())
             response()
         }, terminalTools = true)
@@ -174,7 +168,7 @@ class SubagentTest {
             .put("description", "missing").put("resume", "missing").put("subagent_type", "coder").toString())).content)
         assertEquals("SUBAGENT_NOT_FOUND", missing.getString("code"))
         assertEquals(1, SubagentSessionStore.export(key).size)
-        val fresh = executeSubagent(subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { response() }),
+        val fresh = executeSubagent(subagentExecutor(key, provider { response() }),
             type = "coder", resume = "  ")
         assertFalse(original == fresh.getString("subagent_id"))
         assertEquals("coder", fresh.getString("subagent_type"))
@@ -312,229 +306,7 @@ class SubagentTest {
     }
 
     @Test
-    fun ephemeralAndCoderSubagentsLoadMcpOnNextRoundWithoutUsingParentLoader() {
-        for (mode in progressiveModes) {
-            for ((type, tools) in listOf(
-                "custom-worker" to null,
-                "custom-worker" to listOf("*"),
-                SubagentProfile.TYPE_CODER to null,
-            )) {
-                val key = UUID.randomUUID().toString()
-                val parentOpened = ConcurrentHashMap.newKeySet<String>().also { it.add("mcp:two") }
-                val parentLoader = McpProgressiveLoader(mcpSnapshot, parentOpened)
-                val executed = mutableListOf<String>()
-                var round = 0
-                val executor = subagentExecutor(key, mode, provider { request ->
-                    val names = request.tools.toolNames()
-                    when (++round) {
-                        1 -> {
-                            assertTrue(names.none { it.startsWith("mcp_") })
-                            assertEquals(loaderNames(mode), names.intersect(McpProgressiveLoader.names))
-                            assertTrue(request.mcpIndex().contains("mcp:one"))
-                            assertTrue(request.mcpIndex().contains("mcp:two"))
-                            assertEquals(mode == Prefs.Keys.MCP_LOADING_MODE_SEARCH,
-                                request.mcpIndex().contains(AgentToolSearchCatalog.SEARCH))
-                            response(loadCall(mode))
-                        }
-                        2 -> {
-                            assertEquals(setOf(first.modelName, sibling.modelName), names.filter { it.startsWith("mcp_") }.toSet())
-                            assertEquals(setOf("mcp:one"), session(key).openedMcpGroups)
-                            assertEquals(setOf("mcp:two"), parentOpened)
-                            assertFalse(request.mcpIndex().contains("mcp:one"))
-                            assertTrue(request.mcpIndex().contains("mcp:two"))
-                            assertTrue(request.toolContents().any { it.contains("next_turn") })
-                            response(toolCall(first.modelName))
-                        }
-                        else -> {
-                            assertTrue(request.toolContents().contains("actual MCP result"))
-                            response()
-                        }
-                    }
-                }, AgentModelClient.ToolExecutor { call ->
-                    executed += call.name
-                    if (call.name in McpProgressiveLoader.names) parentLoader.execute(call)
-                    else AgentModelClient.ToolResult("actual MCP result")
-                })
-                val result = executeSubagent(executor, type, tools)
-                assertEquals(3, round)
-                assertEquals(listOf(first.modelName), executed)
-                assertEquals(setOf("mcp:two"), parentOpened)
-                assertEquals(setOf("mcp:one"), session(key).openedMcpGroups)
-                if (type == "custom-worker") assertEquals(setOf("*"), session(key).profile.explicitTools)
-                else assertFalse(session(key).profile.isToolAllowed(McpGroupCatalog.USE_GROUP))
-                assertEquals("done", result.getString("summary"))
-            }
-        }
-    }
-
-    @Test
-    fun resumeRetainsLoaderOnlyGroupsAcrossExecutorsAndKeepsSiblingSessionsIndependent() {
-        for (mode in progressiveModes) {
-            val key = UUID.randomUUID().toString()
-            var round = 0
-            val firstExecutor = subagentExecutor(key, mode, provider { request ->
-                if (++round == 1) response(loadCall(mode)) else {
-                    assertTrue(first.modelName in request.tools.toolNames())
-                    response()
-                }
-            })
-            val original = executeSubagent(firstExecutor).getString("subagent_id")
-            assertEquals(2, round)
-            val originalEntry = session(key, original)
-            assertEquals(setOf("mcp:one"), originalEntry.openedMcpGroups)
-            assertTrue(AgentModelClient.historyToolNames(originalEntry.history).none { it.startsWith("mcp_") })
-
-            // 只调用过加载器，尚无 MCP 工具执行历史；新 Executor 必须复用 Entry 的加载状态。
-            var resumedRounds = 0
-            val resumedExecutor = subagentExecutor(key, mode, provider { request ->
-                resumedRounds++
-                assertTrue(first.modelName in request.tools.toolNames())
-                assertFalse(second.modelName in request.tools.toolNames())
-                assertTrue(request.toolContents().any { it.contains("next_turn") })
-                response()
-            })
-            val resumed = executeSubagent(resumedExecutor, type = null, resume = original)
-            assertEquals(original, resumed.getString("subagent_id"))
-            assertEquals(1, resumedRounds)
-
-            var siblingRounds = 0
-            val siblingExecutor = subagentExecutor(key, mode, provider { request ->
-                if (++siblingRounds == 1) {
-                    assertTrue(request.tools.toolNames().none { it.startsWith("mcp_") })
-                    assertTrue(request.mcpIndex().contains("mcp:one"))
-                    response(toolCall(McpGroupCatalog.USE_GROUP, """{"group":"mcp:two"}"""))
-                } else {
-                    assertEquals(setOf(second.modelName), request.tools.toolNames().filter { it.startsWith("mcp_") }.toSet())
-                    response()
-                }
-            })
-            val other = executeSubagent(siblingExecutor).getString("subagent_id")
-            assertEquals(2, siblingRounds)
-            assertFalse(original == other)
-            assertEquals(setOf("mcp:one"), originalEntry.openedMcpGroups)
-            assertEquals(setOf("mcp:two"), session(key, other).openedMcpGroups)
-            assertFalse(originalEntry.running.get())
-            assertFalse(session(key, other).running.get())
-            executeSubagent(resumedExecutor, type = null, resume = original)
-            assertEquals(2, resumedRounds)
-        }
-    }
-
-    @Test
-    fun coderPolicyAndCustomExplicitToolsPermitLoadersButHideDisallowedMcpToolsAndServers() {
-        for (mode in progressiveModes) {
-            for (type in listOf(SubagentProfile.TYPE_CODER, "custom-worker")) {
-                val key = UUID.randomUUID().toString()
-                val tools = if (type == SubagentProfile.TYPE_CODER) null else listOf(first.modelName)
-                val policy = if (tools == null) {
-                    AgentToolPolicy(ToolPolicyMode.ALLOW_LIST, setOf(first.modelName))
-                } else AgentToolPolicy()
-                assertTrue(AgentToolPolicyStore.save(policy))
-                var round = 0
-                val executed = mutableListOf<String>()
-                val executor = subagentExecutor(key, mode, provider { request ->
-                    val names = request.tools.toolNames()
-                    when (++round) {
-                        1 -> {
-                            assertEquals(loaderNames(mode), names)
-                            assertTrue(request.mcpIndex().contains("mcp:one"))
-                            assertFalse(request.mcpIndex().contains("mcp:two"))
-                            assertFalse(request.mcpIndex().contains(sibling.definition.name))
-                            assertFalse(request.mcpIndex().contains(second.server.name))
-                            assertFalse(session(key).profile.isToolAllowed(McpGroupCatalog.USE_GROUP))
-                            assertFalse(session(key).profile.isToolAllowed(AgentToolSearchCatalog.SEARCH))
-                            response(toolCall(McpGroupCatalog.USE_GROUP, """{"group":"mcp:two"}"""))
-                        }
-                        2 -> {
-                            assertTrue(request.toolContents().any { it.contains("MCP_GROUP_NOT_AVAILABLE") })
-                            assertTrue(session(key).openedMcpGroups.isEmpty())
-                            if (mode == Prefs.Keys.MCP_LOADING_MODE_SEARCH) {
-                                response(toolCall(AgentToolSearchCatalog.SEARCH, """{"query":"Documents"}"""))
-                            } else response(loadCall(mode))
-                        }
-                        3 -> {
-                            if (mode == Prefs.Keys.MCP_LOADING_MODE_SEARCH) {
-                                assertTrue(request.toolContents().any { it.contains("NO_MATCHING_TOOLS") })
-                                assertTrue(session(key).openedMcpGroups.isEmpty())
-                                response(toolCall(AgentToolSearchCatalog.SEARCH, JSONObject()
-                                    .put("query", "select:${first.modelName},${sibling.modelName},${second.modelName}").toString()))
-                            } else {
-                                assertOnlyFirstMcpTool(request, key)
-                                response(toolCall(first.modelName))
-                            }
-                        }
-                        4 -> {
-                            if (mode == Prefs.Keys.MCP_LOADING_MODE_SEARCH) {
-                                assertOnlyFirstMcpTool(request, key)
-                                val receipt = request.toolContents().last()
-                                assertFalse(receipt.contains(sibling.modelName))
-                                assertFalse(receipt.contains(second.modelName))
-                                response(toolCall(first.modelName))
-                            } else response()
-                        }
-                        else -> response()
-                    }
-                }, AgentModelClient.ToolExecutor { call ->
-                    executed += call.name
-                    AgentModelClient.ToolResult("actual MCP result")
-                })
-                executeSubagent(executor, type, tools)
-                assertEquals(if (mode == Prefs.Keys.MCP_LOADING_MODE_SEARCH) 5 else 4, round)
-                assertEquals(listOf(first.modelName), executed)
-                assertEquals(setOf("mcp:one"), session(key).openedMcpGroups)
-            }
-        }
-    }
-
-    @Test
-    fun emptyToolPolicyHidesMcpFromWildcardSubagentsInBothProgressiveModes() {
-        assertTrue(AgentToolPolicyStore.save(AgentToolPolicy(ToolPolicyMode.ALLOW_LIST)))
-        for (mode in progressiveModes) {
-            val key = UUID.randomUUID().toString()
-            var rounds = 0
-            val executor = subagentExecutor(key, mode, provider { request ->
-                rounds++
-                assertEquals(0, request.tools.length())
-                assertEquals("", request.mcpIndex())
-                response()
-            })
-            executeSubagent(executor)
-            assertEquals(1, rounds)
-            assertEquals(setOf("*"), session(key).profile.explicitTools)
-            assertTrue(session(key).openedMcpGroups.isEmpty())
-        }
-    }
-
-    @Test
-    fun readOnlyProfilesPublishNeitherMcpToolsNorLoadersAndRejectHallucinatedCalls() {
-        for (mode in progressiveModes) {
-            for (type in listOf(SubagentProfile.TYPE_EXPLORE, SubagentProfile.TYPE_PLAN, "custom-worker")) {
-                val key = UUID.randomUUID().toString()
-                var round = 0
-                val executor = subagentExecutor(key, mode, provider { request ->
-                    val names = request.tools.toolNames()
-                    assertTrue(names.none { it.startsWith("mcp_") })
-                    assertTrue(names.intersect(McpProgressiveLoader.names).isEmpty())
-                    assertEquals("", request.mcpIndex())
-                    if (++round == 1) response(
-                        toolCall(McpGroupCatalog.USE_GROUP, """{"group":"mcp:one"}""", "group"),
-                        toolCall(AgentToolSearchCatalog.SEARCH, """{"query":"Calendar"}""", "search"),
-                        toolCall(first.modelName, id = "mcp"),
-                    ) else {
-                        assertEquals(3, request.toolContents().size)
-                        assertTrue(request.toolContents().all { it.contains("TOOL_NOT_AVAILABLE") })
-                        response()
-                    }
-                })
-                executeSubagent(executor, type, if (type == "custom-worker") listOf("read_file") else null)
-                assertEquals(2, round)
-                assertTrue(session(key).openedMcpGroups.isEmpty())
-            }
-        }
-    }
-
-    @Test
-    fun offModeEagerlyPublishesOnlyPermittedMcpToolsAndNeverMountsLoaders() {
+    fun childCatalogPreservesProfileRestrictionsWithoutDeferredFolding() {
         for (type in listOf("custom-worker", SubagentProfile.TYPE_CODER, "limited-worker",
             SubagentProfile.TYPE_EXPLORE, SubagentProfile.TYPE_PLAN)) {
             val key = UUID.randomUUID().toString()
@@ -545,14 +317,18 @@ class SubagentTest {
             }
             var round = 0
             val executed = mutableListOf<String>()
-            val executor = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { request ->
+            val executor = subagentExecutor(key, provider { request ->
                 val names = request.tools.toolNames()
                 assertEquals(expected, names.filter { it.startsWith("mcp_") }.toSet())
-                assertTrue(names.intersect(McpProgressiveLoader.names).isEmpty())
+                assertTrue(names.intersect(AgentToolGroupCatalog.names).isEmpty())
                 assertEquals("", request.mcpIndex())
                 when (++round) {
                     1 -> if (expected.isNotEmpty()) response(toolCall(first.modelName)) else response()
-                    2 -> response(toolCall(McpGroupCatalog.USE_GROUP, """{"group":"mcp:one"}"""))
+                    2 -> response(toolCall(AgentToolGroupCatalog.USE_GROUP, """{"group":"mcp:calendar"}"""))
+                    3 -> {
+                        assertTrue(request.toolContents().last().contains("TOOL_NOT_AVAILABLE"))
+                        response(toolCall(AgentToolGroupCatalog.CALL, """{"name":"${first.modelName}"}"""))
+                    }
                     else -> {
                         assertTrue(request.toolContents().last().contains("TOOL_NOT_AVAILABLE"))
                         response()
@@ -563,9 +339,8 @@ class SubagentTest {
                 AgentModelClient.ToolResult("actual MCP result")
             })
             executeSubagent(executor, type, if (type == "limited-worker") listOf(first.modelName) else null)
-            assertEquals(if (expected.isEmpty()) 1 else 3, round)
+            assertEquals(if (expected.isEmpty()) 1 else 4, round)
             assertEquals(if (expected.isEmpty()) emptyList<String>() else listOf(first.modelName), executed)
-            assertTrue(session(key).openedMcpGroups.isEmpty())
         }
     }
 
@@ -708,7 +483,7 @@ class SubagentTest {
         val key = UUID.randomUUID().toString()
         var rounds = 0
         var executed = 0
-        val executor = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { request ->
+        val executor = subagentExecutor(key, provider { request ->
             assertEquals(ProviderRequestPurpose.CHAT, request.purpose)
             assertTrue("read_file" in request.tools.toolNames())
             rounds++
@@ -724,7 +499,7 @@ class SubagentTest {
         for (index in 1..3) assertTrue(result.getString("summary").contains("file-$index.kt:42"))
         assertFalse(session(key).running.get())
         for (index in 1..3) assertTrue(session(key).history.any { it.content.contains("file-$index.kt:42") })
-        val resumed = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { request ->
+        val resumed = subagentExecutor(key, provider { request ->
             assertTrue(request.messages.toString().contains("expected_revision=hash-3"))
             response()
         })
@@ -750,7 +525,7 @@ class SubagentTest {
                     if (rounds <= 20) response(toolCall("read_file", JSONObject().put("path", "file-$rounds.kt").toString()))
                     else response()
                 }
-                val executor = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, childProvider,
+                val executor = subagentExecutor(key, childProvider,
                     AgentModelClient.ToolExecutor { call ->
                         val path = JSONObject(call.argumentsJson).getString("path")
                         val content = "HEAD-$path\n" + "code".repeat(5_000) + "\nTAIL-$path"
@@ -768,7 +543,7 @@ class SubagentTest {
                     val body = JSONObject(message.content)
                     assertEquals(outputs[body.getString("path")], body.getString("content"))
                 }
-                val resumed = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { request ->
+                val resumed = subagentExecutor(key, provider { request ->
                     assertEquals(20, request.toolContents().size)
                     request.toolContents().forEach { raw ->
                         val body = JSONObject(raw)
@@ -803,7 +578,7 @@ class SubagentTest {
                 return response(toolCall("read_file", """{"path":"evidence.kt"}"""))
             }
         }
-        val executor = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, failingProvider, AgentModelClient.ToolExecutor {
+        val executor = subagentExecutor(key, failingProvider, AgentModelClient.ToolExecutor {
             AgentModelClient.ToolResult("evidence.kt:10\n" + "code\n".repeat(20_000) + "expected_revision=retained-hash")
         }, terminalTools = true)
         val result = executeSubagent(executor, SubagentProfile.TYPE_EXPLORE)
@@ -819,7 +594,7 @@ class SubagentTest {
         assertTrue(session(key).history.any { it.contextSummary })
         assertFalse(session(key).running.get())
         assertTrue(session(key).history.sumOf { it.content.length } < 30_000)
-        executeSubagent(subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { request ->
+        executeSubagent(subagentExecutor(key, provider { request ->
             assertTrue(request.messages.toString().contains("retained-hash"))
             assertTrue(request.messages.toString().contains("本地应急整理"))
             assertFalse(request.messages.toString().contains("可调用 conversation_history"))
@@ -853,7 +628,7 @@ class SubagentTest {
                     return response()
                 }
             }
-            val executor = subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, checkpointProvider,
+            val executor = subagentExecutor(key, checkpointProvider,
                 AgentModelClient.ToolExecutor { call -> AgentModelClient.ToolResult("evidence-${call.id}") }, terminalTools = true)
             val args = JSONObject().put("prompt", "continue").put("description", "checkpoint regression").put("resume", entry.subagentId)
             val result = JSONObject(executor.execute(1, toolCall("subagent", args.toString())).content)
@@ -862,7 +637,7 @@ class SubagentTest {
             assertFalse(entry.history.any { it.content.contains("OLD_UNCOMPRESSED_BODY") })
             assertEquals(listOf("evidence-read-1", "evidence-read-2"), entry.history.filter { it.role == "tool" }.map { it.content })
             assertFalse(entry.running.get())
-            executeSubagent(subagentExecutor(key, Prefs.Keys.MCP_LOADING_MODE_OFF, provider { request ->
+            executeSubagent(subagentExecutor(key, provider { request ->
                 assertFalse(request.messages.toString().contains("OLD_UNCOMPRESSED_BODY"))
                 assertTrue(request.messages.toString().contains("OLD_SUMMARY"))
                 response()
@@ -906,7 +681,6 @@ class SubagentTest {
 
     private fun subagentExecutor(
         conversationKey: String,
-        mode: String,
         provider: AgentProviderClient,
         baseToolExecutor: AgentModelClient.ToolExecutor = AgentModelClient.ToolExecutor { call ->
             error("Unexpected base tool call: ${call.name}")
@@ -936,7 +710,6 @@ class SubagentTest {
         skillContext = SkillContext.EMPTY,
         memoryContext = AgentMemoryContext.DISABLED,
         mcpSnapshot = mcpSnapshot,
-        mcpLoadingMode = mode,
         executionContext = null,
         onProgress = onProgress,
         providerFor = { provider },
@@ -963,20 +736,6 @@ class SubagentTest {
 
     private fun session(key: String, id: String = "sub_1"): SubagentSessionStore.Entry =
         checkNotNull(SubagentSessionStore.get(key, id))
-
-    private fun assertOnlyFirstMcpTool(request: ProviderRequest, key: String) {
-        assertEquals(setOf(first.modelName), request.tools.toolNames())
-        assertEquals(setOf("mcp:one"), session(key).openedMcpGroups)
-        assertEquals("", request.mcpIndex())
-    }
-
-    private fun loaderNames(mode: String) = if (mode == Prefs.Keys.MCP_LOADING_MODE_SEARCH) {
-        McpProgressiveLoader.names
-    } else setOf(McpGroupCatalog.USE_GROUP)
-
-    private fun loadCall(mode: String) = if (mode == Prefs.Keys.MCP_LOADING_MODE_SEARCH) {
-        toolCall(AgentToolSearchCatalog.SEARCH, """{"query":"findEvents"}""")
-    } else toolCall(McpGroupCatalog.USE_GROUP, """{"group":"mcp:one"}""")
 
     private fun mcpTool(server: String, label: String, name: String) = McpRunTool(
         "mcp_${server}_${name}_12345678",

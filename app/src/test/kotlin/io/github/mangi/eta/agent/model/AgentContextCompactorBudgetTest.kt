@@ -34,7 +34,7 @@ class AgentContextCompactorBudgetTest {
             }
             var calls = 0
             val result = AgentContextCompactor(config, provider { calls++; "保留已确认的证据与结论。" },
-                AgentRunController(), resolveSummaryModel = { null }).compact(messages, 0, emptySet())
+                AgentRunController(), resolveSummaryModel = { null }).compact(messages, 0)
             assertEquals("不可行的四轮边界应在请求前跳过", 1, calls)
             assertTrue(cost(result).toLong() <= cost(messages).toLong() * 85 / 100)
             assertTrue(result.getJSONObject(0).getInt("_eta_compacted_users") > 2)
@@ -67,7 +67,7 @@ class AgentContextCompactorBudgetTest {
             val failure = assertThrows(AgentModelFailure::class.java) {
                 AgentContextCompactor(config, provider { calls++; error("前缀与最新附件已超目标，不能请求摘要") },
                     AgentRunController(), candidateTokens = { evaluations++; cost(it) }, resolveSummaryModel = { null })
-                    .compact(messages, 1, emptySet())
+                    .compact(messages, 1)
             }
             assertEquals("CONTEXT_NO_REDUCTION", failure.code)
             assertEquals(0, calls)
@@ -108,7 +108,7 @@ class AgentContextCompactorBudgetTest {
             limit = promptLimit(request)
             assertEquals(limit, request.outputLimit)
             "简明摘要"
-        }, AgentRunController(), resolveSummaryModel = { null }).compact(messages, 1, emptySet())
+        }, AgentRunController(), resolveSummaryModel = { null }).compact(messages, 1)
         val skeleton = JSONArray(result.toString())
         val summary = skeleton.getJSONObject(1)
         summary.put("content", summary.getString("content").removeSuffix("简明摘要"))
@@ -129,14 +129,14 @@ class AgentContextCompactorBudgetTest {
         val model = provider { calls++; error("固定成本无法缩减，不应请求模型") }
         assertEquals("CONTEXT_NO_REDUCTION", assertThrows(AgentModelFailure::class.java) {
             AgentContextCompactor(config, model, AgentRunController(), mainTools = tools, resolveSummaryModel = { null })
-                .compact(messages, 1, emptySet())
+                .compact(messages, 1)
         }.code)
         val manual = AgentContextSession(config, JSONArray(original), 1, "manual-tools", model, AgentRunController(),
-            { emptySet() }, {}, {}, mainToolsProvider = { tools })
+            {}, {}, mainToolsProvider = { tools })
         assertEquals(cost(messages) + AgentTokenEstimator.json(tools), manual.effectiveTokens())
         assertEquals("CONTEXT_NO_REDUCTION", assertThrows(AgentModelFailure::class.java) { manual.compact(force = true) }.code)
         val session = AgentContextSession(config, messages, 1, "projection", model, AgentRunController(),
-            { emptySet() }, {}, {}, requestProjection = { candidate ->
+            {}, {}, requestProjection = { candidate ->
                 JSONArray(candidate.toString()).put(JSONObject().put("role", "system").put("content", "前缀".repeat(30_000)))
             })
         assertEquals("CONTEXT_NO_REDUCTION", assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }.code)

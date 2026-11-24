@@ -151,5 +151,5 @@ class AgentTokenEstimatorTest {
             override val capabilities = ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS, true, true, true, true, false, false)
             override fun complete(request: ProviderRequest, runController: AgentRunController,
                 onEvent: (ProviderEvent) -> Unit): ProviderResponse = error("estimation must not call provider")
-        }, AgentRunController(), { emptySet() }, {}, {}, initialTokenBaseline = baseline, requestProjection = projection)
+        }, AgentRunController(), {}, {}, initialTokenBaseline = baseline, requestProjection = projection)
 }

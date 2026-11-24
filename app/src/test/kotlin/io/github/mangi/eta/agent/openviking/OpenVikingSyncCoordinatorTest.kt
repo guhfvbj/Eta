@@ -25,15 +25,44 @@ class OpenVikingSyncCoordinatorTest {
             assertEquals(1, api.commits.get())
             assertEquals(0, api.polls.get())
             val archived = f.outbox.dao.sessions(f.connection).single()
-            assertEquals(8L, archived.archivedSeq)
+            assertEquals(6L, archived.archivedSeq)
             assertEquals(0L, archived.extractedSeq)
             f.coordinator.sync(f.settings, api)
             assertEquals(0, api.polls.get())
             f.clock.addAndGet(10000)
             f.coordinator.sync(f.settings, api)
             assertEquals(1, api.polls.get())
-            assertEquals(8L, f.outbox.dao.sessions(f.connection).single().extractedSeq)
+            assertEquals(6L, f.outbox.dao.sessions(f.connection).single().extractedSeq)
             assertEquals(1, api.commits.get())
+        }
+    }
+
+    @Test fun interruptedCreateRetriesAndOtherSessionsUploadBeforeCommit() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            f.add()
+            f.outbox.claimCreate(f.outbox.dao.sessions(f.connection).single())
+            f.outbox.enqueue(f.connection, "second", "m2", 1,
+                AddMessageRequest("user", "Second conversation", turnId = "m2"), 4000)
+            val api = FakeOpenVikingApi()
+            f.coordinator.sync(f.settings, api, force = true)
+            assertEquals(2, api.creates.get())
+            assertEquals(2, api.batches.get())
+            assertEquals(2, api.commits.get())
+            assertTrue(f.outbox.dao.activeOperations(f.connection).all { it.state == "POLLING" })
+        }
+    }
+
+    @Test fun compactionClosesAndFlushesOnlyTheOldEpochWithNoRetainedTail() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            repeat(8) { f.add("m$it") }
+            val api = FakeOpenVikingApi()
+            f.coordinator.sync(f.settings, api)
+            assertEquals(2, api.commitRequests.single().keepRecentCount)
+            OpenVikingContextCache(f.database, f.cipher, f.clock::get).advance(f.connection, "conversation", "compact")
+            f.clock.addAndGet(10000)
+            f.coordinator.sync(f.settings, api)
+            assertEquals(listOf(2, 0), api.commitRequests.map { it.keepRecentCount })
+            assertEquals(8L, f.outbox.dao.sessions(f.connection).single().archivedSeq)
         }
     }
 
@@ -117,7 +146,7 @@ class OpenVikingSyncCoordinatorTest {
 
     @Test fun refreshOnlyDoesNotUploadOrCommitPendingMessages() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
-            f.add(tokens = 4000)
+            f.add(tokens = f.settings.commitTokenThreshold)
             val api = FakeOpenVikingApi()
             f.coordinator.sync(f.settings, api, pollOnly = true)
             assertEquals(0, api.creates.get() + api.batches.get() + api.commits.get())
@@ -127,11 +156,11 @@ class OpenVikingSyncCoordinatorTest {
     @Test fun normalThresholdCommitsRespectMinimumInterval() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
             val api = FakeOpenVikingApi()
-            f.add("first", tokens = 4000)
+            f.add("first", tokens = f.settings.commitTokenThreshold)
             f.coordinator.sync(f.settings, api)
             f.clock.addAndGet(10000)
             f.coordinator.sync(f.settings, api, pollOnly = true)
-            f.add("second", tokens = 4000)
+            f.add("second", tokens = f.settings.commitTokenThreshold)
             f.coordinator.sync(f.settings, api)
             assertEquals(1, api.commits.get())
             f.clock.addAndGet(50000)
@@ -161,7 +190,7 @@ class OpenVikingSyncCoordinatorTest {
     @Test fun persistedBackgroundTaskDoesNotBlockLaterOrderedUploads() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
             val api = FakeOpenVikingApi().apply { taskStatus = "running" }
-            f.add("first", tokens = 4000)
+            f.add("first", tokens = f.settings.commitTokenThreshold)
             f.coordinator.sync(f.settings, api)
             f.add("second")
             val restarted = OpenVikingSyncCoordinator(f.outbox, f.clock::get)

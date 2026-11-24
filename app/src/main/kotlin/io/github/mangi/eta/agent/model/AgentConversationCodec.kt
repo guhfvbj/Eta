@@ -9,19 +9,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-/** Provider JSON 与 Eta 稳定会话 DTO 之间的转换；脱敏不改变普通文本与工具批次。 */
+/** Provider JSON 与 Eta 稳定会话 DTO 之间的转换。 */
 internal object AgentConversationCodec {
 
-    private const val IMAGE_OMITTED_TEXT = "[图片观察已在当前回合使用，未写入持久会话]"
-    private const val SENSITIVE_TOOL_OMITTED_TEXT =
-        "[敏感工具参数与原始结果仅供当前回合使用，未写入持久会话]"
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false
     }
 
     fun encodeTranscriptForStorage(messages: List<AgentModelClient.ConversationMessage>): String =
-        json.encodeToString(messages.map(::sanitizeMessage))
+        json.encodeToString(messages)
 
     fun encodeConversationCheckpoint(messages: List<AgentModelClient.ConversationMessage>): String =
         encodeTranscriptForStorage(messages)
@@ -41,7 +38,6 @@ internal object AgentConversationCodec {
         JSONObject()
             .put("role", message.role)
             .also { target ->
-                if (message.messageId.isNotBlank()) target.put("_eta_message_id", message.messageId)
                 if (message.contextSummary) target.put("_eta_context_summary", true)
                 if (message.compactedUserTurns > 0) target.put("_eta_compacted_users", message.compactedUserTurns)
                 if (message.summaryThroughUserTurn > 0) target.put("_eta_summary_through_user", message.summaryThroughUserTurn)
@@ -51,13 +47,11 @@ internal object AgentConversationCodec {
                 if (message.contextSummary && message.compactionEpochId.isNotBlank()) {
                     target.put("_eta_compaction_epoch_id", message.compactionEpochId)
                 }
+                if (message.toolCallId.isNotBlank()) target.put("tool_call_id", message.toolCallId)
                 when {
                     message.contentJson.isNotBlank() ->
                         target.put("content", JSONTokener(message.contentJson).nextValue())
                     else -> target.put("content", message.content)
-                }
-                if (message.toolCallId.isNotBlank()) {
-                    target.put("tool_call_id", message.toolCallId)
                 }
                 if (message.reasoningContent.isNotBlank()) {
                     target.put("reasoning_content", message.reasoningContent)
@@ -65,6 +59,7 @@ internal object AgentConversationCodec {
                 if (message.toolCallsJson.isNotBlank()) {
                     target.put("tool_calls", JSONTokener(message.toolCallsJson).nextValue())
                 }
+                if (message.messageId.isNotBlank()) target.put("_eta_message_id", message.messageId)
             }
 
     fun fromJsonObject(message: JSONObject): AgentModelClient.ConversationMessage {
@@ -80,7 +75,6 @@ internal object AgentConversationCodec {
             content = (contentValue as? String).orEmpty(),
             contentJson = if (
                 contentValue == null ||
-                contentValue == JSONObject.NULL ||
                 contentValue is String
             ) {
                 ""
@@ -137,6 +131,10 @@ internal object AgentConversationCodec {
             .put("role", "assistant")
             .put("content", source.opt("content") ?: JSONObject.NULL)
             .also { message ->
+                val reasoning = source.optString("reasoning_content")
+                if (reasoning.isNotBlank() && !source.isNull("reasoning_content")) {
+                    message.put("reasoning_content", reasoning)
+                }
                 if (toolCalls.isNotEmpty()) {
                     message.put(
                         "tool_calls",
@@ -144,9 +142,6 @@ internal object AgentConversationCodec {
                             toolCalls.forEach { call -> array.put(call.toHistoryJson()) }
                         },
                     )
-                }
-                if (source.has("reasoning_content") && !source.isNull("reasoning_content")) {
-                    message.put("reasoning_content", source.optString("reasoning_content"))
                 }
                 ResponsesEphemeralState.copyOutputItems(source, message)
                 AnthropicEphemeralState.copyContentBlocks(source, message)
@@ -207,100 +202,12 @@ internal object AgentConversationCodec {
     fun transcript(
         messages: JSONArray,
         startIndex: Int,
-        sensitiveToolCallIds: Set<String> = emptySet(),
-    ): List<AgentModelClient.ConversationMessage> {
-        val redactedIds = sensitiveToolCallIds.toMutableSet()
+    ): List<AgentModelClient.ConversationMessage> = buildList {
         for (index in startIndex until messages.length()) {
-            val message = messages.optJSONObject(index) ?: continue
-            parseToolCalls(message).filter { AgentSensitiveToolPolicy.isSensitive(it.name) }
-                .forEach { redactedIds += it.id }
-        }
-        return buildList {
-            for (index in startIndex until messages.length()) {
-                messages.optJSONObject(index)
-                    ?.let { redactSensitiveToolData(it, redactedIds) }
-                    ?.let(::fromJsonObject)
-                    ?.let(::sanitizeMessage)
-                    ?.let(::add)
-            }
+            messages.optJSONObject(index)?.let { add(fromJsonObject(it)) }
         }
     }
-
-    private fun redactSensitiveToolData(
-        source: JSONObject,
-        sensitiveToolCallIds: Set<String>,
-    ): JSONObject {
-        if (sensitiveToolCallIds.isEmpty()) return source
-        val copy = JSONObject(source.toString())
-        if (
-            copy.optString("role") == "tool" &&
-            copy.optString("tool_call_id") in sensitiveToolCallIds
-        ) {
-            copy.put("content", SENSITIVE_TOOL_OMITTED_TEXT)
-        }
-        val calls = copy.optJSONArray("tool_calls") ?: return copy
-        for (index in 0 until calls.length()) {
-            val call = calls.optJSONObject(index) ?: continue
-            if (call.optString("id") !in sensitiveToolCallIds) continue
-            call.optJSONObject("function")
-                ?.put("arguments", JSONObject().put("redacted", true).toString())
-        }
-        return copy
-    }
-
-    fun durableMessage(message: JSONObject): AgentModelClient.ConversationMessage =
-        sanitizeMessage(fromJsonObject(message))
 
     fun encodedSize(messages: List<AgentModelClient.ConversationMessage>): Int =
         json.encodeToString(messages).length
-
-    private fun sanitizeMessage(
-        message: AgentModelClient.ConversationMessage,
-    ): AgentModelClient.ConversationMessage =
-        message.copy(
-            role = message.role,
-            content = message.content,
-            contentJson = sanitizeContentJson(message.contentJson),
-            toolCallId = message.toolCallId,
-            reasoningContent = message.reasoningContent,
-            toolCallsJson = message.toolCallsJson,
-        )
-
-    private fun sanitizeContentJson(raw: String): String {
-        if (raw.isBlank()) return ""
-        val content = runCatching { JSONTokener(raw).nextValue() }.getOrNull()
-        val sanitized = when (content) {
-            is JSONArray -> sanitizeContentArray(content)
-            is JSONObject -> sanitizeContentObject(content)
-            else -> return ""
-        }
-        return sanitized.toString()
-    }
-
-    private fun sanitizeContentArray(source: JSONArray): JSONArray {
-        val target = JSONArray()
-        var omittedImage = false
-        for (index in 0 until source.length()) {
-            val item = source.optJSONObject(index) ?: continue
-            if (item.optString("type") in setOf("image_url", "input_image", "image") || item.has("source")) {
-                omittedImage = true
-                continue
-            }
-            target.put(sanitizeContentObject(item))
-        }
-        if (omittedImage) {
-            target.put(JSONObject().put("type", "text").put("text", IMAGE_OMITTED_TEXT))
-        }
-        return target
-    }
-
-    private fun sanitizeContentObject(source: JSONObject): JSONObject =
-        JSONObject(source.toString()).also { target ->
-            target.remove("image_url")
-            target.remove("source")
-            if (target.has("text")) {
-                target.put("text", target.optString("text"))
-            }
-        }
-
 }
