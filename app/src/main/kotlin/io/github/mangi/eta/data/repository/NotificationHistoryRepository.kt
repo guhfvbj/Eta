@@ -4,12 +4,38 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.CancellationSignal
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** 仅在用户授予通知访问后保存有限期通知，内容不进入 Agent 会话持久记录。 */
 internal class NotificationHistoryRepository(context: Context) {
     private val database = Database(context.applicationContext)
+
+    internal data class NotificationRecord(
+        val id: String, val packageName: String, val title: String?, val text: String?,
+        val subText: String?, val postedAt: Long,
+    )
+
+    /** 仅读取本次巡检窗口内有界的记录，不包含应用自身的通知。 */
+    fun recentSince(
+        sinceMs: Long, throughMs: Long, ownPackage: String, limit: Int = 20,
+        cancellation: CancellationSignal? = null,
+    ): List<NotificationRecord> = database.readableDatabase.rawQuery(
+        "SELECT notification_key, package_name, substr(title,1,600), substr(text,1,600), " +
+            "substr(sub_text,1,600), posted_at FROM $TABLE " +
+            "WHERE posted_at > ? AND posted_at <= ? AND package_name != ? " +
+            "ORDER BY posted_at DESC, notification_key ASC LIMIT ?",
+        arrayOf(sinceMs.toString(), throughMs.toString(), ownPackage, limit.coerceIn(1, 100).toString()),
+        cancellation,
+    ).use { rows ->
+        buildList {
+            while (rows.moveToNext()) add(NotificationRecord(rows.getString(0), rows.getString(1),
+                rows.getString(2), rows.getString(3), rows.getString(4), rows.getLong(5)))
+        }
+    }
+
+    fun close() = database.close()
 
     fun record(
         key: String,

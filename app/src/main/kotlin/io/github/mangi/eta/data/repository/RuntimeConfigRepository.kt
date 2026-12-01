@@ -63,13 +63,24 @@ internal object RuntimeConfigRepository {
         origin: ProactiveTurnOrigin,
         overrideModelId: String? = null,
         overrideEffort: ReasoningEffort? = null,
+        settings: ProactiveSettings? = null,
     ): AgentModelClient.ModelConfig? {
         ProviderRepository.ensureBuiltInsMerged()
         val providers = ProviderRepository.allProviders()
-        return resolveProactiveModel(proactiveSettings().bindingFor(origin), overrideModelId, overrideEffort,
+        return resolveProactiveModelFor(settings ?: proactiveSettings(), origin, overrideModelId, overrideEffort,
             lookup = { id -> providers.enabledModel(id)?.let { (provider, model) -> buildRuntimeConfig(provider, model) } },
             fallback = { currentRuntimeConfig() },
         )
+    }
+
+    internal suspend fun resolveProactiveModelFor(
+        settings: ProactiveSettings, origin: ProactiveTurnOrigin,
+        overrideModelId: String?, overrideEffort: ReasoningEffort?,
+        lookup: (String) -> AgentModelClient.ModelConfig?, fallback: suspend () -> AgentModelClient.ModelConfig?,
+    ): AgentModelClient.ModelConfig? {
+        val allowOverride = !settings.usesAssistantModelForPatrol(origin)
+        return resolveProactiveModel(settings.bindingFor(origin),
+            overrideModelId.takeIf { allowOverride }, overrideEffort.takeIf { allowOverride }, lookup, fallback)
     }
 
     internal suspend fun resolveProactiveModel(

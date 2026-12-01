@@ -32,6 +32,57 @@ class ProactiveScheduleCalculatorTest {
     }
 
     @Test
+    fun automaticAlarmsAndRunBudgetsStopDuringQuietHours() {
+        val night = at("2026-12-02T01:00:00Z")
+        val quietEnd = at("2026-12-02T07:30:00Z")
+        for (due in listOf(night - 60_000L, night, night + 3 * 60 * 60_000L)) {
+            for (capacity in listOf(true, false)) {
+                assertEquals(quietEnd, ProactiveScheduleCalculator.nextAlarmTime(night, due, capacity, settings, zone))
+            }
+        }
+        assertEquals(0L, ProactiveScheduleCalculator.awakeBudget(night, 360_000L, settings, zone))
+        assertEquals(30_000L, ProactiveScheduleCalculator.awakeBudget(at("2026-12-01T22:59:30Z"), 360_000L, settings, zone))
+    }
+
+    @Test
+    fun morningWavePrecedesLongIntervalCatchesRebootAndRunsOnlyOncePerDate() {
+        val evening = at("2026-12-01T22:30:00Z")
+        val morning = at("2026-12-02T07:30:00Z")
+        val longInterval = settings.copy(heartbeatIntervalMinutes = 720)
+        assertEquals(at("2026-12-02T10:30:00Z"),
+            ProactiveScheduleCalculator.nextHeartbeat(evening, evening, longInterval, zone))
+        for (now in listOf(evening, at("2026-12-02T02:00:00Z"), at("2026-12-02T07:32:00Z"))) {
+            val wave = checkNotNull(ProactiveScheduleCalculator.morningFirstWave(now, null, longInterval, zone))
+            assertEquals(morning, wave.at)
+            assertEquals("2026-12-02", wave.date.toString())
+        }
+        val nextMorning = at("2026-12-03T07:30:00Z")
+        assertEquals(nextMorning, ProactiveScheduleCalculator.morningFirstWave(
+            morning, "2026-12-02", longInterval, zone)?.at)
+        assertEquals(nextMorning, ProactiveScheduleCalculator.morningFirstWave(
+            morning + ProactiveScheduleCalculator.MORNING_GRACE_MS + 1, null, longInterval, zone)?.at)
+        assertEquals(at("2026-12-02T19:30:00Z"),
+            ProactiveScheduleCalculator.nextHeartbeat(morning, morning, longInterval, zone))
+        assertNull(ProactiveScheduleCalculator.morningFirstWave(morning, null,
+            longInterval.copy(quietHoursEnabled = false), zone))
+        assertNull(ProactiveScheduleCalculator.morningFirstWave(morning, null,
+            longInterval.copy(heartbeatIntervalMinutes = 0), zone))
+    }
+
+    @Test
+    fun earlierFlexibleAlarmCannotReplaceThePreciseMorningAlarm() {
+        val morning = ProactiveAlarmScheduler.Alarm(at("2026-12-02T07:30:00Z"), timeCritical = true)
+        val evening = ProactiveAlarmScheduler.Alarm(at("2026-12-01T22:30:00Z"), timeCritical = false)
+        val afterMorning = ProactiveAlarmScheduler.Alarm(at("2026-12-02T09:00:00Z"), timeCritical = false)
+        val both = ProactiveAlarmScheduler.planAlarms(listOf(morning, evening, afterMorning))
+        assertEquals(morning, both.precise)
+        assertEquals(evening, both.flexible)
+        val one = ProactiveAlarmScheduler.planAlarms(listOf(morning, morning.copy(timeCritical = false), afterMorning))
+        assertEquals(morning, one.precise)
+        assertNull(one.flexible)
+    }
+
+    @Test
     fun computesFeedCalendarTimeAndGoalInterval() {
         val now = at("2026-12-01T18:00:00Z")
         assertEquals(at("2026-12-02T08:00:00Z"), ProactiveScheduleCalculator.nextFeed(now, settings, zone))

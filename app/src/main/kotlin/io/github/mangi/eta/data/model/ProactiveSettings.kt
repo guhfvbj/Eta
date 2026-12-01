@@ -8,6 +8,9 @@ internal enum class ProactivityLevel { LOW, BALANCED, HIGH }
 @Serializable
 internal enum class ApprovalGateScope { ALL_TURNS, PROACTIVE_ONLY }
 
+@Serializable
+internal enum class PatrolModelMode { SINGLE_MODEL, DUAL_MODEL }
+
 /** 任务绑定使用本地模型 ID，模型停用后回退到当前默认模型。 */
 @Serializable
 internal data class TaskModelBinding(
@@ -41,6 +44,8 @@ internal data class ProactiveSettings(
     val notificationWakeEnabled: Boolean = false,
     val calendarWakeEnabled: Boolean = false,
     val highPrecisionWake: Boolean = true,
+    val patrolModelMode: PatrolModelMode = PatrolModelMode.DUAL_MODEL,
+    val localPrecheckEnabled: Boolean = true,
 ) {
     val periodicHeartbeatEnabled get() = enabled && heartbeatEnabled && heartbeatIntervalMinutes > 0
     val effectiveHeartbeatIntervalMinutes get() = if (heartbeatIntervalMinutes > 0)
@@ -51,6 +56,11 @@ internal data class ProactiveSettings(
         ProactiveTurnOrigin.BACKGROUND_JOB -> TaskModelBinding()
         ProactiveTurnOrigin.ROUTINE -> routineDefaultModel
         ProactiveTurnOrigin.FEED -> feedDigestModel
-        ProactiveTurnOrigin.GOAL_CHECK, ProactiveTurnOrigin.HEARTBEAT -> heartbeatCheckModel
+        ProactiveTurnOrigin.GOAL_CHECK, ProactiveTurnOrigin.HEARTBEAT ->
+            if (usesAssistantModelForPatrol(origin)) assistantChatModel else heartbeatCheckModel
     }
+
+    fun usesAssistantModelForPatrol(origin: ProactiveTurnOrigin) =
+        patrolModelMode == PatrolModelMode.SINGLE_MODEL &&
+            (origin == ProactiveTurnOrigin.HEARTBEAT || origin == ProactiveTurnOrigin.GOAL_CHECK)
 }

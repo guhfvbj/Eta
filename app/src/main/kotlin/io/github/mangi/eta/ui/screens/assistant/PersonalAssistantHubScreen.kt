@@ -27,12 +27,9 @@ import io.github.mangi.eta.agent.proactive.ProactiveRunner
 import io.github.mangi.eta.data.model.ProactiveGoalStatus
 import io.github.mangi.eta.data.model.ProactivityLevel
 import io.github.mangi.eta.data.model.ScheduledTaskSessionMode
-import io.github.mangi.eta.data.model.enabledModel
 import io.github.mangi.eta.data.repository.AgentStateFile
 import io.github.mangi.eta.data.repository.AssistantScheduleRepository
 import io.github.mangi.eta.data.repository.ProactiveGoalRepository
-import io.github.mangi.eta.data.repository.ProviderRepository
-import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.data.repository.ScheduledTaskRepository
 import io.github.mangi.eta.ui.components.ScaffoldPage
 import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
@@ -76,11 +73,7 @@ internal fun PersonalAssistantHubScreen(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val tasks by remember(context) { ScheduledTaskRepository.observeTasks(context) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val providers by remember { ProviderRepository.providersFlow() }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val primaryId by remember { RuntimeConfigRepository.selectedModelIdFlow() }.collectAsStateWithLifecycle(initialValue = null)
-    val cheapModel = providers.enabledModel(settings.heartbeatCheckModel.modelId)?.model?.displayName
-        ?: providers.enabledModel(primaryId)?.model?.displayName
-        ?: stringResource(R.string.assistant_models_follow_primary)
+    val routing = patrolRoutingSummary(settings)
     val noSchedule = stringResource(R.string.assistant_schedule_not_scheduled)
     val lastStatus = health.lastHeartbeatStatus?.let { stringResource(runStatusLabel(it)) } ?: noSchedule
     val heartbeatInterval = settings.effectiveHeartbeatIntervalMinutes
@@ -155,6 +148,10 @@ internal fun PersonalAssistantHubScreen(
                     summary = stringResource(R.string.assistant_high_precision_wake_hint),
                     checked = settings.highPrecisionWake, enabled = settingsState,
                     onCheckedChange = { enabled -> update { it.copy(highPrecisionWake = enabled) } })
+                SwitchPreference(title = stringResource(R.string.assistant_local_precheck),
+                    summary = stringResource(R.string.assistant_local_precheck_hint),
+                    checked = settings.localPrecheckEnabled, enabled = settingsState && settings.periodicHeartbeatEnabled,
+                    onCheckedChange = { enabled -> update { it.copy(localPrecheckEnabled = enabled) } })
                 SwitchPreference(title = stringResource(R.string.assistant_notification_wake),
                     summary = stringResource(R.string.assistant_notification_wake_hint),
                     checked = settings.notificationWakeEnabled, enabled = settingsState && settings.heartbeatEnabled,
@@ -189,7 +186,7 @@ internal fun PersonalAssistantHubScreen(
                         health.lastHeartbeatAt?.let(::assistantDateTime) ?: noSchedule, lastStatus))
                 }
                 ArrowPreference(title = stringResource(R.string.assistant_heartbeat_run_now),
-                    summary = stringResource(R.string.assistant_heartbeat_model_summary, cheapModel),
+                    summary = routing,
                     enabled = settingsState, onClick = {
                         requestNotifications()
                         scope.assistantOperation(context) {
@@ -253,7 +250,7 @@ internal fun PersonalAssistantHubScreen(
                     else stringResource(R.string.assistant_approval_disabled),
                     onClick = { onNavigate(AppRoute.ApprovalGateSettings) })
                 ArrowPreference(title = stringResource(R.string.route_proactive_model_routing),
-                    summary = stringResource(R.string.assistant_heartbeat_model_summary, cheapModel),
+                    summary = routing,
                     onClick = { onNavigate(AppRoute.ProactiveModelRouting) })
             }
         }

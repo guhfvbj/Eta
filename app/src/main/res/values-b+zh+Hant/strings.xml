@@ -2207,7 +2207,7 @@
     <string name="tool_web_search">搜尋網頁</string>
     <string name="tool_web_search_description">未使用 Provider 託管搜尋時檢索公開網頁，返回標題、連結與摘要，可在網頁工具服務中切換內建、DeepSeek 或自定義介面。</string>
     <string name="assistant_high_precision_wake">高精確度喚醒</string>
-    <string name="assistant_high_precision_wake_hint">使用 Android 鬧鐘排程減少系統對齊延遲，狀態列可能顯示鬧鐘圖示。關閉後在權限允許時使用一般精確喚醒。</string>
+    <string name="assistant_high_precision_wake_hint">對晨間首波等準點喚醒使用 Android 鬧鐘排程，狀態列可能顯示鬧鐘圖示。日間週期巡檢使用可合併的喚醒。</string>
     <string name="assistant_notification_wake">重要通知觸發巡檢</string>
     <string name="assistant_notification_wake_hint">將 45 秒內的通知合併為一次檢查，兩次喚醒至少間隔 15 分鐘。遵守安靜時段和對話冷卻。</string>
     <string name="assistant_calendar_wake">行程將至時觸發巡檢</string>
@@ -2218,4 +2218,15 @@
     <string name="assistant_wake_mode_inexact">彈性喚醒</string>
     <string name="assistant_listener_last_connected">通知監聽上次連線：%1$s</string>
     <string name="assistant_listener_last_rebind">上次要求重新連線通知監聽：%1$s</string>
+    <string name="assistant_patrol_mode">巡檢模型模式</string>
+    <string name="assistant_patrol_single">單一模型（主模型直接回覆）</string>
+    <string name="assistant_patrol_dual">雙模型（初篩 + 主模型複核）</string>
+    <string name="assistant_patrol_single_hint">心跳與目標巡檢均由助理主模型直接完成。切回雙模型後會恢復已儲存的巡檢模型。</string>
+    <string name="assistant_patrol_single_summary">單模型 · %1$s</string>
+    <string name="assistant_patrol_dual_summary">雙模型 · %1$s → %2$s</string>
+    <string name="assistant_patrol_collapsed_summary">單階段 · %1$s。選擇不同的巡檢模型或推理深度後啟用複核。</string>
+    <string name="assistant_local_precheck">本機無變化時跳過巡檢</string>
+    <string name="assistant_local_precheck_hint">先在本機檢查通知、行事曆與任務。週期巡檢無變化時跳過模型請求，每 3 小時至少完整巡檢一次；手動、事件喚醒和晨間首波一律使用模型。</string>
+    <string name="assistant_precheck_model_label">本機指紋預檢</string>
+    <string name="assistant_precheck_skipped">本機增量無新變化，已靜默跳過模型巡檢</string>
 </resources>

@@ -9,6 +9,7 @@ import android.provider.CalendarContract
 import io.github.mangi.eta.agent.device.CalendarPermissions
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.data.model.ProactiveSettings
+import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,10 +18,11 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 internal enum class HeartbeatWakeSource {
-    PERIODIC, NOTIFICATION, CALENDAR;
+    MANUAL, PERIODIC, NOTIFICATION, CALENDAR, MORNING_FIRST_WAVE;
 
     fun enabled(settings: ProactiveSettings): Boolean = settings.enabled && settings.heartbeatEnabled && when (this) {
-        PERIODIC -> settings.periodicHeartbeatEnabled
+        MANUAL -> true
+        PERIODIC, MORNING_FIRST_WAVE -> settings.periodicHeartbeatEnabled
         NOTIFICATION -> settings.notificationWakeEnabled
         CALENDAR -> settings.calendarWakeEnabled
     }
@@ -38,7 +40,8 @@ internal object ProactiveEventWakeBridge {
         Notification.CATEGORY_SERVICE, Notification.CATEGORY_RECOMMENDATION, Notification.CATEGORY_PROMO,
         Notification.CATEGORY_STATUS)
     private val codePhrases = listOf("verification code", "security code", "one-time code", "one-time password",
-        "one time password", "authentication code", "login code", "sign-in code", "one-time passcode", "验证码", "驗證碼", "校验码", "簡訊碼", "动态码", "動態碼")
+        "one time password", "authentication code", "login code", "sign-in code", "one-time passcode",
+        "验证码", "驗證碼", "校验码", "簡訊碼", "动态码", "動態碼", "인증번호", "認証コード")
     private val urgentCategories = setOf(Notification.CATEGORY_ALARM, Notification.CATEGORY_CALL, Notification.CATEGORY_EVENT,
         Notification.CATEGORY_REMINDER, Notification.CATEGORY_ERROR, Notification.CATEGORY_EMAIL, Notification.CATEGORY_MESSAGE)
 
@@ -52,10 +55,17 @@ internal object ProactiveEventWakeBridge {
         if (signal.packageName == ownPackage || signal.postedAt !in (now - NOTIFICATION_MAX_AGE_MS)..now ||
             signal.flags and ignoredFlags != 0 || signal.ambient || signal.media || signal.silent ||
             signal.importance < NotificationManager.IMPORTANCE_HIGH || signal.category in ignoredCategories) return false
-        val text = signal.titleAndText.take(1_000).lowercase(Locale.ROOT)
-        if (text.isBlank() || codePhrases.any(text::contains) ||
-            text.split(' ', ':', '-', '/', '.', '\n', '(', ')').any { it == "otp" || it == "2fa" }) return false
+        if (signal.titleAndText.isBlank() || isVerificationCode(signal.titleAndText)) return false
         return signal.category in urgentCategories || signal.importance >= NotificationManager.IMPORTANCE_MAX
+    }
+
+    internal fun isVerificationCode(value: String): Boolean {
+        val text = value.lowercase(Locale.ROOT)
+        return codePhrases.any(text::contains) || text.indices.any { index ->
+            (index == 0 || !text[index - 1].isLetterOrDigit()) &&
+                (text.startsWith("otp", index) || text.startsWith("2fa", index)) &&
+                (index + 3 == text.length || !text[index + 3].isLetterOrDigit())
+        }
     }
 
     fun queuedAt(
@@ -73,7 +83,11 @@ internal object ProactiveEventWakeBridge {
         val app = context.applicationContext
         scope.launch {
             try {
-                ProactiveAlarmScheduler.enqueueNotificationWake(app)
+                val settings = RuntimeConfigRepository.proactiveSettings()
+                if (!HeartbeatWakeSource.NOTIFICATION.enabled(settings) ||
+                    ProactiveScheduleCalculator.isQuiet(System.currentTimeMillis(), settings)
+                ) return@launch
+                ProactiveAlarmScheduler.enqueueNotificationWake(app, signal.postedAt)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {

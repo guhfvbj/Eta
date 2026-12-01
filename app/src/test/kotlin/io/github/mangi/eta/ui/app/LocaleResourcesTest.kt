@@ -232,6 +232,18 @@ class LocaleResourcesTest {
         }
     }
 
+    @Test
+    fun patrolSettingsAndActiveRoutesUseAllSupportedLocales() {
+        val modes = listOf("Patrol model mode", "巡检模型模式", "巡檢模型模式")
+        val routes = listOf("Dual model · Quick → Main", "双模型 · Quick → Main", "雙模型 · Quick → Main")
+        val precheck = listOf("Local fingerprint check", "本地指纹预检", "本機指紋預檢")
+        listOf("en-US", "zh-CN", "zh-TW").forEachIndexed { index, locale ->
+            assertEquals(modes[index], localizedString(locale, R.string.assistant_patrol_mode))
+            assertEquals(precheck[index], localizedString(locale, R.string.assistant_precheck_model_label))
+            assertEquals(routes[index], context.getString(R.string.assistant_patrol_dual_summary, "Quick", "Main"))
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun applyLocale(languageTag: String) {
         val resources = context.resources

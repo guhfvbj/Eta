@@ -2224,7 +2224,7 @@
     <string name="scheduled_session_option_dedicated">Reuse the task conversation</string>
 
     <string name="assistant_high_precision_wake">High-precision wake</string>
-    <string name="assistant_high_precision_wake_hint">Uses Android alarm-clock scheduling to reduce system batching. Android may show an alarm icon. Turn it off to use standard exact idle wake when allowed.</string>
+    <string name="assistant_high_precision_wake_hint">Uses Android alarm-clock scheduling for time-sensitive wakes, including the first morning check. Android may show an alarm icon. Periodic daytime checks use flexible scheduling.</string>
     <string name="assistant_notification_wake">Wake on important notifications</string>
     <string name="assistant_notification_wake_hint">Groups notifications for 45 seconds and waits at least 15 minutes between wakes. Respects quiet hours and recent chats.</string>
     <string name="assistant_calendar_wake">Wake before calendar events</string>
@@ -2235,4 +2235,15 @@
     <string name="assistant_wake_mode_inexact">Flexible wake</string>
     <string name="assistant_listener_last_connected">Listener last connected: %1$s</string>
     <string name="assistant_listener_last_rebind">Listener reconnect requested: %1$s</string>
+    <string name="assistant_patrol_mode">Patrol model mode</string>
+    <string name="assistant_patrol_single">Single model (assistant model direct)</string>
+    <string name="assistant_patrol_dual">Dual model (fast triage + assistant review)</string>
+    <string name="assistant_patrol_single_hint">The assistant model handles Heartbeat and goal checks in one pass. Your saved patrol model is restored when you switch to dual model.</string>
+    <string name="assistant_patrol_single_summary">Single model · %1$s</string>
+    <string name="assistant_patrol_dual_summary">Dual model · %1$s → %2$s</string>
+    <string name="assistant_patrol_collapsed_summary">Single stage · %1$s. Choose a different patrol model or reasoning effort to enable review.</string>
+    <string name="assistant_local_precheck">Skip patrol when local signals are unchanged</string>
+    <string name="assistant_local_precheck_hint">Check local notifications, calendar, and tasks before calling a model. Unchanged periodic checks skip the model for up to 3 hours. Manual, event, and first morning checks always use a model.</string>
+    <string name="assistant_precheck_model_label">Local fingerprint check</string>
+    <string name="assistant_precheck_skipped">No local changes. Skipped the model check.</string>
 </resources>

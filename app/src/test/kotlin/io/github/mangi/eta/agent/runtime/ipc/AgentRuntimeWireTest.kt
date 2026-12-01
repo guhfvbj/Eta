@@ -47,17 +47,26 @@ class AgentRuntimeWireTest {
             model = "main", systemPrompt = "", terminalTools = false, deviceSensitiveActionTools = false)
         val request = AgentRuntimeWire.RunRequest("review", "Internal candidate", config, emptyList(),
             proactiveOrigin = ProactiveTurnOrigin.HEARTBEAT, proactiveSourceId = "heartbeat",
-            proactiveStage = ProactiveReviewStage.REVIEW)
+            proactiveStage = ProactiveReviewStage.REVIEW, patrolWatermarkAt = 123L,
+            patrolDeltaJson = "{\"complete\":true}", morningPatrol = true)
         val bundle = AgentRuntimeWire.toBundle(request, emptyList())
         val received = AgentRuntimeImageTransfer.materialize(AgentRuntimeWire.incomingRunRequestFromBundle(bundle))
         assertEquals(ProactiveReviewStage.REVIEW, received.proactiveStage)
         assertEquals(ProactiveTurnOrigin.HEARTBEAT, received.proactiveOrigin)
         assertEquals("heartbeat", received.proactiveSourceId)
+        assertEquals(request.patrolWatermarkAt, received.patrolWatermarkAt)
+        assertEquals(request.patrolDeltaJson, received.patrolDeltaJson)
+        assertTrue(received.morningPatrol)
         assertFalse(received.config.terminalTools)
         assertFalse(received.config.deviceSensitiveActionTools)
-        val legacy = bundle.apply { remove("proactive_stage") }
-        assertEquals(ProactiveReviewStage.DIRECT, AgentRuntimeImageTransfer.materialize(
-            AgentRuntimeWire.incomingRunRequestFromBundle(legacy)).proactiveStage)
+        val legacy = bundle.apply {
+            listOf("proactive_stage", "patrol_watermark_at", "patrol_delta_json", "morning_patrol").forEach(::remove)
+        }
+        val restored = AgentRuntimeImageTransfer.materialize(AgentRuntimeWire.incomingRunRequestFromBundle(legacy))
+        assertEquals(ProactiveReviewStage.DIRECT, restored.proactiveStage)
+        assertEquals(null, restored.patrolWatermarkAt)
+        assertEquals("", restored.patrolDeltaJson)
+        assertFalse(restored.morningPatrol)
     }
 
     @Test

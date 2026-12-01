@@ -2207,7 +2207,7 @@
     <string name="route_skills">Skills</string>
     <string name="speech_api_key">API Key</string>
     <string name="assistant_high_precision_wake">高精度唤醒</string>
-    <string name="assistant_high_precision_wake_hint">使用 Android 闹钟排程减少系统对齐延迟，状态栏可能显示闹钟图标。关闭后在权限允许时使用普通精确唤醒。</string>
+    <string name="assistant_high_precision_wake_hint">对晨间首波等准点唤醒使用 Android 闹钟排程，状态栏可能显示闹钟图标。日间周期巡检使用可合并的唤醒。</string>
     <string name="assistant_notification_wake">重要通知触发巡检</string>
     <string name="assistant_notification_wake_hint">将 45 秒内的通知合并为一次检查，两次唤醒至少间隔 15 分钟。遵守安静时段和对话冷却。</string>
     <string name="assistant_calendar_wake">日程临近时触发巡检</string>
@@ -2218,4 +2218,15 @@
     <string name="assistant_wake_mode_inexact">弹性唤醒</string>
     <string name="assistant_listener_last_connected">通知监听上次连接：%1$s</string>
     <string name="assistant_listener_last_rebind">上次请求重连通知监听：%1$s</string>
+    <string name="assistant_patrol_mode">巡检模型模式</string>
+    <string name="assistant_patrol_single">单一模型（主模型直出）</string>
+    <string name="assistant_patrol_dual">双模型（初筛 + 主模型复核）</string>
+    <string name="assistant_patrol_single_hint">心跳与目标巡检均由助理主模型直接完成。切回双模型后会恢复已保存的巡检模型。</string>
+    <string name="assistant_patrol_single_summary">单模型 · %1$s</string>
+    <string name="assistant_patrol_dual_summary">双模型 · %1$s → %2$s</string>
+    <string name="assistant_patrol_collapsed_summary">单阶段 · %1$s。选择不同的巡检模型或思考深度后启用复核。</string>
+    <string name="assistant_local_precheck">本地无变化跳过巡检</string>
+    <string name="assistant_local_precheck_hint">先在本地检查通知、日程与任务。周期巡检无变化时跳过模型请求，每 3 小时至少完整巡检一次；手动、事件唤醒和晨间首波始终使用模型。</string>
+    <string name="assistant_precheck_model_label">本地指纹预检</string>
+    <string name="assistant_precheck_skipped">本地增量无新变化，已零模型静默跳过</string>
 </resources>

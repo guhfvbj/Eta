@@ -1,9 +1,16 @@
 package io.github.mangi.eta.data.db
 
 import androidx.room.Dao
+import androidx.room.ColumnInfo
 import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+
+internal data class ProactiveGoalPatrolRow(
+    val id: String, val title: String, val status: String, val progress: Int,
+    @ColumnInfo(name = "due_date") val dueDate: String?,
+    @ColumnInfo(name = "next_check_at") val nextCheckAt: Long?,
+)
 
 /** 助理目标与运行记录的 Room 入口。 */
 @Dao
@@ -13,6 +20,17 @@ internal interface ProactiveDao {
 
     @Query("SELECT * FROM proactive_goals WHERE enabled = 1 AND status IN ('active', 'attention') ORDER BY next_check_at, id")
     suspend fun activeGoals(): List<ProactiveGoalEntity>
+
+    @Query("SELECT COUNT(*) FROM proactive_goals WHERE enabled = 1 AND status IN ('active', 'attention')")
+    suspend fun activeGoalCount(): Int
+
+    @Query(
+        """SELECT id, substr(title, 1, 120) AS title, status, progress, due_date, next_check_at
+           FROM proactive_goals WHERE enabled = 1 AND status IN ('active', 'attention')
+           ORDER BY CASE WHEN status = 'attention' OR due_date <= :dueThrough OR next_check_at <= :now
+             THEN 0 ELSE 1 END, id LIMIT 64""",
+    )
+    suspend fun patrolGoals(now: Long, dueThrough: String): List<ProactiveGoalPatrolRow>
 
     @Query("SELECT * FROM proactive_goals WHERE id = :id")
     suspend fun goal(id: String): ProactiveGoalEntity?

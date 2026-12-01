@@ -5,6 +5,20 @@ import org.junit.Test
 
 class ReliableWakeAlarmTest {
     @Test
+    fun periodicWakeDefersDuringIdleEvenWithExactPermission() {
+        var exactCalls = 0
+        val actual = ReliableWakeAlarm.schedule(canExact = true, alarmClock = false, allowWhileIdle = false,
+            clock = { error("unexpected alarm clock") },
+            exact = { exactCalls++ }, inexact = { error("unexpected fallback") })
+        assertEquals(ReliableWakeAlarm.Mode.DEFERRED_EXACT, actual)
+        assertEquals(1, exactCalls)
+        assertEquals(ReliableWakeAlarm.Mode.INEXACT, ReliableWakeAlarm.schedule(
+            canExact = false, alarmClock = false, allowWhileIdle = false, clock = { error("unexpected alarm clock") },
+            exact = { error("unexpected exact alarm") }, inexact = {},
+        ))
+    }
+
+    @Test
     fun alarmClockPrefersExactAndFallsBackWhenPermissionChanges() {
         fun schedule(canExact: Boolean, precise: Boolean, clockDenied: Boolean = false, exactDenied: Boolean = false):
             Pair<ReliableWakeAlarm.Mode, List<String>> {

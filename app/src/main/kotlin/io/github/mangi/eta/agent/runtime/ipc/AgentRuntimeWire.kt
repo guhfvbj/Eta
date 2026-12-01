@@ -1,6 +1,7 @@
 package io.github.mangi.eta.agent.runtime.ipc
 
 import io.github.mangi.eta.agent.proactive.ProactiveReviewStage
+import io.github.mangi.eta.agent.proactive.ProactivePatrolSnapshot
 import io.github.mangi.eta.agent.approval.ApprovalDecision
 import io.github.mangi.eta.agent.approval.ApprovalRequest
 import io.github.mangi.eta.data.model.ProactiveTurnOrigin
@@ -215,6 +216,9 @@ internal object AgentRuntimeWire {
         val proactiveOrigin: ProactiveTurnOrigin? = null,
         val proactiveSourceId: String? = null,
         val proactiveStage: ProactiveReviewStage = ProactiveReviewStage.DIRECT,
+        val patrolWatermarkAt: Long? = null,
+        val patrolDeltaJson: String = "",
+        val morningPatrol: Boolean = false,
     ) {
         // 旧入口沿用会话 handoff；无持久会话的入口以首个 run 为会话起点。
         val effectiveModelSessionId: String
@@ -366,6 +370,12 @@ internal object AgentRuntimeWire {
         request.proactiveOrigin?.let { putString("proactive_origin", it.wireValue) }
         request.proactiveSourceId?.let { putString("proactive_source_id", it) }
         if (request.proactiveStage != ProactiveReviewStage.DIRECT) putString("proactive_stage", request.proactiveStage.name)
+        request.patrolWatermarkAt?.let { putLong("patrol_watermark_at", it) }
+        if (request.patrolDeltaJson.isNotEmpty()) {
+            require(request.patrolDeltaJson.length <= ProactivePatrolSnapshot.MAX_PROMPT_CHARS)
+            putString("patrol_delta_json", request.patrolDeltaJson)
+        }
+        if (request.morningPatrol) putBoolean("morning_patrol", true)
         putString(KEY_PROVIDER_ID, request.config.providerId)
         putString(KEY_PROVIDER_NAME, request.config.providerName)
         putString(KEY_PROVIDER_TYPE, request.config.providerType)
@@ -509,6 +519,10 @@ internal object AgentRuntimeWire {
             proactiveSourceId = bundle.getString("proactive_source_id")?.take(256),
             proactiveStage = ProactiveReviewStage.entries.firstOrNull { it.name == bundle.getString("proactive_stage") }
                 ?: ProactiveReviewStage.DIRECT,
+            patrolWatermarkAt = bundle.getLong("patrol_watermark_at").takeIf { it > 0 },
+            patrolDeltaJson = bundle.getString("patrol_delta_json").orEmpty()
+                .takeIf { it.length <= ProactivePatrolSnapshot.MAX_PROMPT_CHARS }.orEmpty(),
+            morningPatrol = bundle.getBoolean("morning_patrol"),
             config = AgentModelClient.ModelConfig(
                 providerId = bundle.getString(KEY_PROVIDER_ID).orEmpty(),
                 providerName = bundle.getString(KEY_PROVIDER_NAME).orEmpty(),

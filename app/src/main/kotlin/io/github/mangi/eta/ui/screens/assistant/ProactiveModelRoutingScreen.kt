@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -13,6 +14,10 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.proactive.ProactiveDeliveryPipeline
+import io.github.mangi.eta.data.model.PatrolModelMode
+import io.github.mangi.eta.data.model.ProactiveSettings
+import io.github.mangi.eta.data.model.ProactiveTurnOrigin
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.model.TaskModelBinding
 import io.github.mangi.eta.data.model.enabledModel
@@ -31,7 +36,20 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 internal fun ProactiveModelRoutingScreen(onBack: () -> Unit) {
     val settings = assistantSettings()
     val update = rememberAssistantSettingsUpdate()
+    val dual = settings.patrolModelMode == PatrolModelMode.DUAL_MODEL
+    val routing = patrolRoutingSummary(settings)
     ScaffoldPage(title = stringResource(R.string.route_proactive_model_routing), onBack = onBack) {
+        item(key = "patrol_mode") {
+            AssistantCard {
+                GlassDropdownPreference(title = stringResource(R.string.assistant_patrol_mode),
+                    items = listOf(stringResource(R.string.assistant_patrol_single), stringResource(R.string.assistant_patrol_dual)),
+                    selectedIndex = settings.patrolModelMode.ordinal, backdrop = currentGlassOverlayBackdrop(),
+                    onSelectedIndexChange = { index -> update { it.copy(patrolModelMode = PatrolModelMode.entries[index]) } })
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    AssistantMetadata(routing)
+                }
+            }
+        }
         item(key = "chat") {
             SmallTitle(stringResource(R.string.assistant_models_chat))
             AssistantCard {
@@ -41,9 +59,11 @@ internal fun ProactiveModelRoutingScreen(onBack: () -> Unit) {
         item(key = "heartbeat") {
             SmallTitle(stringResource(R.string.assistant_models_heartbeat))
             AssistantCard {
-                TaskModelBindingPreferences(settings.heartbeatCheckModel, { binding -> update { it.copy(heartbeatCheckModel = binding) } })
+                TaskModelBindingPreferences(settings.heartbeatCheckModel,
+                    { binding -> update { it.copy(heartbeatCheckModel = binding) } }, enabled = dual)
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    AssistantMetadata(stringResource(R.string.assistant_models_heartbeat_hint))
+                    AssistantMetadata(stringResource(if (dual) R.string.assistant_models_heartbeat_hint
+                        else R.string.assistant_patrol_single_hint))
                 }
             }
         }
@@ -67,6 +87,40 @@ internal fun ProactiveModelRoutingScreen(onBack: () -> Unit) {
         }
     }
 }
+
+/** 按运行时解析后的模型和思考档位显示实际路径。 */
+@Composable
+internal fun patrolRoutingSummary(settings: ProactiveSettings): String {
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val providerId by remember { RuntimeConfigRepository.selectedProviderIdFlow() }.collectAsStateWithLifecycle(initialValue = null)
+    val modelId by remember { RuntimeConfigRepository.selectedModelIdFlow() }.collectAsStateWithLifecycle(initialValue = null)
+    val single = settings.patrolModelMode == PatrolModelMode.SINGLE_MODEL
+    var summary by remember(single, settings.assistantChatModel, settings.heartbeatCheckModel, providers, providerId, modelId) {
+        mutableStateOf<PatrolRouteSummary?>(null)
+    }
+    LaunchedEffect(single, settings.assistantChatModel, settings.heartbeatCheckModel, providers, providerId, modelId) {
+        val main = RuntimeConfigRepository.proactiveModelConfigFor(ProactiveTurnOrigin.HUMAN, settings = settings)
+        val patrol = if (single) main else
+            RuntimeConfigRepository.proactiveModelConfigFor(ProactiveTurnOrigin.HEARTBEAT, settings = settings)
+        if (main != null && patrol != null) {
+            val same = ProactiveDeliveryPipeline.sameModel(patrol, main)
+            val mainLabel = main.modelDisplayName.ifBlank { main.model }
+            val patrolLabel = patrol.modelDisplayName.ifBlank { patrol.model }
+            val sharedLabel = !same && mainLabel == patrolLabel
+            fun label(name: String, model: io.github.mangi.eta.agent.model.provider.AgentModelClient.ModelConfig) =
+                if (sharedLabel) "$name (${model.providerName} · ${model.effectiveReasoningEffort.displayName})" else name
+            summary = PatrolRouteSummary(label(mainLabel, main), label(patrolLabel, patrol), same)
+        }
+    }
+    val route = summary ?: return stringResource(if (single) R.string.assistant_patrol_single else R.string.assistant_patrol_dual)
+    return when {
+        single -> stringResource(R.string.assistant_patrol_single_summary, route.main)
+        route.same -> stringResource(R.string.assistant_patrol_collapsed_summary, route.main)
+        else -> stringResource(R.string.assistant_patrol_dual_summary, route.patrol, route.main)
+    }
+}
+
+private data class PatrolRouteSummary(val main: String, val patrol: String, val same: Boolean)
 
 /** 设置与目标编辑共用模型选择器，思考档位以实际会选中的模型为准。 */
 @Composable
@@ -103,7 +157,7 @@ internal fun TaskModelBindingPreferences(
         selectedIndex = efforts.indexOf(ReasoningEffort.fromWireValue(binding.reasoningEffort)).coerceAtLeast(0),
         backdrop = currentGlassOverlayBackdrop(), enabled = enabled && efforts.size > 1,
         onSelectedIndexChange = { onChange(binding.copy(reasoningEffort = efforts[it]?.wireValue)) })
-    GlassBottomSheet(show = show, backdrop = currentGlassOverlayBackdrop(), progressiveBlur = false,
+    GlassBottomSheet(show = show && enabled, backdrop = currentGlassOverlayBackdrop(), progressiveBlur = false,
         title = title, onDismissRequest = { show = false }, insideMargin = DpSize(0.dp, 0.dp)) { _ ->
         OptionalModelPickerContent(pickerState = picker, selectedSecondaryModelId = selected?.model?.id,
             followTitle = followTitle, followSubtitle = inherited?.model?.displayName ?: followTitle,

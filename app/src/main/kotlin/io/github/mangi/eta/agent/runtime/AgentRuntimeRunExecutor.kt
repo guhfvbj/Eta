@@ -288,7 +288,9 @@ internal class AgentRuntimeRunExecutor(
             val proactiveGuidance = if (personalAssistant || origin.isProactive) runBlocking {
                 ProactivePromptBuilder.guidance(appContext, origin, request.proactiveSourceId,
                     includeMemoryExcerpt = !assistantState.independentPersona && !memoryContext.enabled && remoteMemory == null,
-                    stage = request.proactiveStage.takeIf { stagedPatrol } ?: ProactiveReviewStage.DIRECT)
+                    stage = request.proactiveStage.takeIf { stagedPatrol } ?: ProactiveReviewStage.DIRECT,
+                    patrolWatermarkAt = request.patrolWatermarkAt, patrolDeltaJson = request.patrolDeltaJson,
+                    morningPatrol = request.morningPatrol)
             } else ""
             val approvalGate = RuntimeToolApprovals.get(appContext)
             fun gateCurrentlyEnabled(): Boolean = gateEnabled && approvalGate.optionalApprovalsEnabled

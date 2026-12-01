@@ -1,9 +1,17 @@
 package io.github.mangi.eta.data.db
 
 import androidx.room.Dao
+import androidx.room.ColumnInfo
 import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+
+internal data class ScheduledTaskPatrolRow(
+    val id: String, val name: String, val enabled: Boolean,
+    @ColumnInfo(name = "next_run_at") val nextRunAt: Long?,
+    @ColumnInfo(name = "last_run_at") val lastRunAt: Long?,
+    @ColumnInfo(name = "last_status") val lastStatus: String?,
+)
 
 @Dao
 internal interface ScheduledTaskDao {
@@ -15,6 +23,14 @@ internal interface ScheduledTaskDao {
 
     @Query("SELECT * FROM scheduled_tasks ORDER BY enabled DESC, COALESCE(next_run_at, 9223372036854775807) ASC, updated_at DESC")
     suspend fun allTasks(): List<ScheduledTaskEntity>
+
+    @Query(
+        """SELECT id, substr(name, 1, 120) AS name, enabled, next_run_at, last_run_at, last_status
+           FROM scheduled_tasks WHERE (last_status IN ('failed', 'timeout') AND last_run_at > :since AND last_run_at <= :now)
+              OR (enabled = 1 AND next_run_at <= :upcomingEnd)
+           ORDER BY id LIMIT 32""",
+    )
+    suspend fun patrolSignals(since: Long, now: Long, upcomingEnd: Long): List<ScheduledTaskPatrolRow>
 
     @Query("SELECT * FROM scheduled_tasks WHERE id = :taskId LIMIT 1")
     suspend fun getTask(taskId: String): ScheduledTaskEntity?

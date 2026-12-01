@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 /** 广播只负责在系统豁免窗口内移交到前台租约，长任务由独立作用域持有。 */
 internal class ProactiveAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ProactiveAlarmScheduler.ACTION_FIRE) return
+        if (intent.action != ProactiveAlarmScheduler.ACTION_FIRE && intent.action != ProactiveAlarmScheduler.ACTION_FLEXIBLE) return
         val result = goAsync()
         val app = context.applicationContext
         scope.launch {

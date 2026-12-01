@@ -22,7 +22,10 @@ internal object ProactiveDeliveryPipeline {
 
     fun needsReview(request: AgentRuntimeWire.RunRequest, reviewer: AgentModelClient.ModelConfig?): Boolean =
         request.proactiveOrigin in setOf(ProactiveTurnOrigin.HEARTBEAT, ProactiveTurnOrigin.GOAL_CHECK) &&
-            reviewer != null && modelIdentity(request.config) != modelIdentity(reviewer)
+            reviewer != null && !sameModel(request.config, reviewer)
+
+    fun sameModel(first: AgentModelClient.ModelConfig, second: AgentModelClient.ModelConfig): Boolean =
+        modelIdentity(first) == modelIdentity(second)
 
     private fun modelIdentity(config: AgentModelClient.ModelConfig) = with(config) {
         listOf(providerId, providerType, baseUrl.trim().trimEnd('/'), openAiEndpointMode, geminiEndpointMode,

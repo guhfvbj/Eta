@@ -25,6 +25,7 @@ class NotificationHistoryRepositoryTest {
 
     @After
     fun tearDown() {
+        repository.close()
         context.deleteDatabase("eta_notification_history.db")
     }
 
@@ -53,5 +54,19 @@ class NotificationHistoryRepositoryTest {
         assertEquals(1, result.getInt("count"))
         assertFalse(serialized.contains("旧状态"))
         assertFalse(serialized.contains("很久以前"))
+    }
+
+    @Test
+    fun `recent window excludes self and bounds the ordered results`() {
+        val now = System.currentTimeMillis()
+        repository.record("old", "other", "Old", null, null, now - 1000)
+        repository.record("self", context.packageName, "Own notice", null, null, now - 50)
+        repository.record("first", "other", "Latest", "Details", null, now - 100)
+        repository.record("second", "other", "Previous", null, null, now - 200)
+        repository.record("future", "other", "Future", null, null, now + 100)
+        val result = repository.recentSince(now - 1000, now, context.packageName)
+        assertEquals(listOf("first", "second"), result.map { it.id })
+        assertEquals("Details", result.first().text)
+        assertEquals(result.take(1), repository.recentSince(now - 1000, now, context.packageName, limit = 1))
     }
 }
