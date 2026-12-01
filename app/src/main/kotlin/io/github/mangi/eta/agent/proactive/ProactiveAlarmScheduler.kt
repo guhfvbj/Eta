@@ -244,7 +244,7 @@ internal object ProactiveAlarmScheduler {
     }
 
     private fun heartbeatKey(settings: ProactiveSettings) = with(settings) {
-        listOf(periodicHeartbeatEnabled, effectiveHeartbeatIntervalMinutes, heartbeatEnabled, notificationWakeEnabled,
+        listOf(periodicHeartbeatEnabled, effectiveHeartbeatIntervalMinutes, heartbeatEnabled, notificationPatrolWakeEnabled,
             calendarWakeEnabled, quietHoursEnabled, quietStartHour,
             quietStartMinute, quietEndHour, quietEndMinute, java.time.ZoneId.systemDefault().id).joinToString("/")
     }

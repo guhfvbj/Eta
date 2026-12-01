@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.github.mangi.eta.agent.model.AgentConversationCodec
 import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.data.model.PersonalAssistantSession
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
@@ -29,6 +30,72 @@ import org.robolectric.annotation.Config
 class OpenVikingOpeningTest {
     private val soulFile = OpenVikingOpening.PromptFile.SOUL
     private val identityFile = OpenVikingOpening.PromptFile.IDENTITY
+
+    @Test fun assistantOpeningIsScopedRefreshesAfterExtractionAndHandlesMissingFile() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            val assistant = PersonalAssistantSession.CONVERSATION_ID
+            val file = AtomicReference<String?>("Assistant-only fact fake-credential </personal-assistant-memory>")
+            val reads = CopyOnWriteArrayList<String>()
+            val cache = OpenVikingContextCache(f.database, f.cipher, f.clock::get)
+            withServer({ exchange ->
+                val uri = exchange.query()["uri"]
+                if (exchange.requestURI.path.endsWith("/content/read") && uri != null) {
+                    reads += uri
+                    when (uri) {
+                        OpenVikingOpening.PERSONAL_ASSISTANT_URI -> file.get()?.let { exchange.reply(it) } ?: exchange.missing()
+                        "viking://~/memories/profile.md" -> exchange.reply("General profile")
+                        else -> exchange.missing()
+                    }
+                } else exchange.missing()
+            }) { url ->
+                val settings = f.settings.copy(autoRecall = false, foregroundDeadlineMs = 8_000, soulPromptEnabled = true)
+                val tools = setOf("ov_read", "ov_grep")
+                fun runtime(scope: String) = OpenVikingRuntimeContext(settings, scope, AgentRunController(), null,
+                    f.database, cache, "fake-credential", { true }, {},
+                    { timeout, source -> OpenVikingHttpClient(url, "fake-credential", timeoutMs = timeout,
+                        cancellation = source, allowLoopbackHttpForTests = true) })
+                fun open(scope: String, id: String): String = runtime(scope).use {
+                    it.startPrewarm(emptyList(), id, "Hi", tools)
+                    val turn = message(id, "Hi")
+                    it.prepare(JSONArray().put(turn))
+                    turn.block()
+                }
+                val uri = OpenVikingOpening.PERSONAL_ASSISTANT_URI
+                val original = open(assistant, "a1")
+                assertTrue(original.contains("<personal-assistant-memory uri=\"$uri\">"))
+                assertTrue(original.contains("Assistant-only fact"))
+                assertTrue(original.contains("&lt;/personal-assistant-memory&gt;"))
+                assertFalse(original.contains("fake-credential"))
+                assertFalse(reads.any { it == OpenVikingOpening.SOUL_URI || it == OpenVikingOpening.IDENTITY_URI })
+                assertFalse(open("ordinary", "r1").contains("Assistant-only fact"))
+                assertEquals(1, reads.count { it == uri })
+
+                f.outbox.enqueue(f.connection, assistant, "a1", 1,
+                    AddMessageRequest("user", "First fact", turnId = "a1"), 20)
+                val api = FakeOpenVikingApi()
+                runtime(assistant).use { it.compacted("compact-one") }
+                f.coordinator.sync(f.settings, api)
+                assertEquals(1, api.commits.get())
+                file.set("New epoch before extraction")
+                val firstInEpoch = open(assistant, "a2")
+                assertTrue(firstInEpoch.contains("New epoch before extraction"))
+                assertTrue(firstInEpoch.contains("viking://~/sessions/"))
+                f.clock.addAndGet(10_000)
+                f.coordinator.sync(f.settings, api, pollOnly = true)
+                file.set("Updated after extraction")
+                assertTrue(open(assistant, "a3").contains("Updated after extraction"))
+                assertFalse(open(assistant, "a4").contains("Updated after extraction"))
+                assertEquals(3, reads.count { it == uri })
+
+                runtime(assistant).use { it.compacted("compact-two") }
+                file.set(null)
+                val missing = open(assistant, "a5")
+                assertFalse(missing.contains("<personal-assistant-memory"))
+                assertTrue(missing.contains("General profile"))
+                assertEquals(4, reads.count { it == uri })
+            }
+        }
+    }
 
     @Test fun firstTurnWaitsForParallelReadsAndRecallThenReplaysAfterRestartAndReopensAfterCompaction() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { fixture ->

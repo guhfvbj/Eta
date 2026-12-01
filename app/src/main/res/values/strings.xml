@@ -2225,6 +2225,8 @@
 
     <string name="assistant_high_precision_wake">High-precision wake</string>
     <string name="assistant_high_precision_wake_hint">Uses Android alarm-clock scheduling for time-sensitive wakes, including the first morning check. Android may show an alarm icon. Periodic daytime checks use flexible scheduling.</string>
+    <string name="assistant_patrol_notifications">Inspect system notifications</string>
+    <string name="assistant_patrol_notifications_hint">Lets background patrols read system notifications and notification history. You can still check notifications in chat when this is off.</string>
     <string name="assistant_notification_wake">Wake on important notifications</string>
     <string name="assistant_notification_wake_hint">Groups notifications for 45 seconds and waits at least 15 minutes between wakes. Respects quiet hours and recent chats.</string>
     <string name="assistant_calendar_wake">Wake before calendar events</string>

@@ -233,9 +233,9 @@ internal class AgentRuntimeRunExecutor(
             } else null
             openViking = remoteMemory
             val memoryLifecycle = AgentRuntimeMemoryLifecycle(conversationId) { remoteMemory?.compacted(it) }
-            val memoryContext = if (memoryEnabled && remoteMemory == null &&
+            val includeLocalMemory = memoryEnabled && remoteMemory == null &&
                 runBlocking { AgentMemoryRepository.isLocalMemoryEnabled(appContext) }
-            ) {
+            val memoryContext = if (includeLocalMemory) {
                 runCatching {
                     ConversationMemoryPins.contextFor(
                         conversationId = conversationId,
@@ -280,7 +280,7 @@ internal class AgentRuntimeRunExecutor(
             val recipesEnabled = (!unattendedCheck || readOnlyFileTools) &&
                 recipesEnabledForRun(scheduledRunContext, roleplay = roleplayContext != null)
             val assistantState = if (roleplayContext != null) AssistantStatePrompt() else runCatching {
-                AgentStateFilesRepository.prompt(independentAssistantState)
+                AgentStateFilesRepository.prompt(independentAssistantState, includeLocalMemory = includeLocalMemory)
             }.getOrElse { failure ->
                 AndroidAgentLogger.warn("Assistant state unavailable: type=${failure.safeLogType()}")
                 AssistantStatePrompt()
@@ -290,7 +290,7 @@ internal class AgentRuntimeRunExecutor(
                     includeMemoryExcerpt = !assistantState.independentPersona && !memoryContext.enabled && remoteMemory == null,
                     stage = request.proactiveStage.takeIf { stagedPatrol } ?: ProactiveReviewStage.DIRECT,
                     patrolWatermarkAt = request.patrolWatermarkAt, patrolDeltaJson = request.patrolDeltaJson,
-                    morningPatrol = request.morningPatrol)
+                    morningPatrol = request.morningPatrol, openVikingTools = remoteMemory?.toolNames.orEmpty())
             } else ""
             val approvalGate = RuntimeToolApprovals.get(appContext)
             fun gateCurrentlyEnabled(): Boolean = gateEnabled && approvalGate.optionalApprovalsEnabled
@@ -342,6 +342,10 @@ internal class AgentRuntimeRunExecutor(
                 },
                 readOnlyFileToolsEnabled = { readOnlyFileTools && currentPermissions().terminalTools },
                 unattendedPatrol = unattendedCheck,
+                patrolNotificationsEnabled = {
+                    proactiveSettings.patrolNotificationsEnabled &&
+                        runBlocking { RuntimeConfigRepository.proactiveSettings().patrolNotificationsEnabled }
+                },
                 stagedPatrol = stagedPatrol,
                 backgroundLocalInspection = { inspectionEnabled && currentPermissions().terminalTools },
                 deviceDirectToolsEnabled = {
@@ -623,6 +627,12 @@ internal class AgentRuntimeRunExecutor(
             val runToolExecutor = AgentModelClient.ToolExecutor { incoming ->
                 val call = AgentToolGroupCatalog.target(incoming) ?: incoming
                 val enabledForCall = gateCurrentlyEnabled()
+                if (ProactiveReadOnlyGate.blocksNotificationTool(call.name, unattendedCheck, proactiveSettings.patrolNotificationsEnabled)) {
+                    return@ToolExecutor AgentModelClient.ToolResult(
+                        JSONObject().put("ok", false).put("code", ProactiveReadOnlyGate.NOTIFICATIONS_DISABLED)
+                            .put("message", "系统通知巡检已关闭").toString(),
+                    )
+                }
                 if (unattendedCheck && ProactiveReadOnlyGate.blocksToolCall(
                         call.name, call.argumentsJson, verifiedReadsOnly = stagedPatrol || !enabledForCall,
                     )
@@ -674,6 +684,7 @@ internal class AgentRuntimeRunExecutor(
                 recipesEnabled = recipesEnabled,
                 readOnlyFileTools = readOnlyFileTools,
                 unattendedPatrol = unattendedCheck,
+                patrolNotificationsEnabled = proactiveSettings.patrolNotificationsEnabled,
                 recipeProjectionProvider = { executor.recipeSnapshot(it.rootAvailable) },
                 toolFilter = scheduledRunContext?.toolFilter(),
                 toolExecutor = runToolExecutor,

@@ -6,6 +6,7 @@ import io.github.mangi.eta.data.db.OpenVikingOperationEntity
 import io.github.mangi.eta.data.db.OpenVikingOutboxEntity
 import io.github.mangi.eta.data.db.OpenVikingSessionEntity
 import io.github.mangi.eta.data.db.OpenVikingSyncStateEntity
+import io.github.mangi.eta.data.model.PersonalAssistantSession
 import io.github.mangi.eta.data.model.openVikingHash
 import io.github.mangi.eta.data.repository.OpenVikingPayloadCipher
 import java.util.UUID
@@ -14,6 +15,30 @@ import kotlinx.serialization.json.Json
 
 internal enum class OpenVikingPriority(val value: Int) { AUTO(0), EXPLICIT(1) }
 internal class OpenVikingQueueFull : IllegalStateException("OpenViking local queue full")
+
+internal object OpenVikingSessionScopes {
+    const val EXPLICIT = "eta-explicit-stores"
+    const val ASSISTANT_EXPLICIT = "eta-explicit-stores-assistant"
+    private const val LEGACY_EXPLICIT = "eta-explicit-stores-legacy"
+    private const val LEGACY_PREFIX = "legacy-policy:"
+    const val POLICY_SESSION_PREFIX = "eta-mp1-"
+
+    private val assistantKeys = setOf(PersonalAssistantSession.CONVERSATION_ID, ASSISTANT_EXPLICIT).map(::openVikingHash).toSet()
+    private val explicitKey = openVikingHash(EXPLICIT)
+    private val legacyExplicitKey = openVikingHash(LEGACY_EXPLICIT)
+
+    fun policy(scopeKey: String) = SessionMemoryPolicy(memoryTypes = when (scopeKey) {
+        in assistantKeys -> SessionMemoryPolicy.assistantTypes
+        legacyExplicitKey -> SessionMemoryPolicy.assistantFallback
+        else -> SessionMemoryPolicy.regularTypes
+    })
+
+    fun readOnlyKey(scopeKey: String) = LEGACY_PREFIX + scopeKey
+    fun isReadOnly(session: OpenVikingSessionEntity) = session.localScopeKey.startsWith(LEGACY_PREFIX)
+    fun needsRotation(session: OpenVikingSessionEntity) = !isReadOnly(session) &&
+        !session.remoteSessionId.startsWith(POLICY_SESSION_PREFIX)
+    fun replacementKey(scopeKey: String) = if (scopeKey == explicitKey) legacyExplicitKey else scopeKey
+}
 
 /** Storage boundary. Callers must supply sanitized text with explicit provenance. */
 internal class OpenVikingOutboxRepository(
@@ -39,15 +64,18 @@ internal class OpenVikingOutboxRepository(
         val encoded = json.encodeToString(message).toByteArray(Charsets.UTF_8)
         require(encoded.size <= 16 * 1024) { "OpenViking message too large" }
         val scope = openVikingHash(localScopeKey)
+        dao.scopedSession(connectionId, scope, epoch)?.let { rotateLegacySession(it) }
         if (dao.scopedSession(connectionId, scope, epoch) == null) {
             // A local reset must never accidentally reuse an old remote session / sequence range.
-            val id = "eta-${UUID.randomUUID()}"
-            dao.insertSession(OpenVikingSessionEntity(id, connectionId, scope, epoch, id))
+            dao.insertSession(newSession(connectionId, scope, epoch))
         }
         val session = checkNotNull(dao.scopedSession(connectionId, scope, epoch))
         val sessionId = session.id
         val source = openVikingHash(sourceMessageKey)
-        if (dao.source(sessionId, source, captureVersion) != null) return@withTransaction false
+        if (dao.source(sessionId, source, captureVersion) != null ||
+            dao.scopedSession(connectionId, OpenVikingSessionScopes.readOnlyKey(scope), epoch)
+                ?.let { dao.source(it.id, source, captureVersion) != null } == true
+        ) return@withTransaction false
         val id = UUID.randomUUID().toString()
         val encrypted = cipher.encrypt(encoded, aad(connectionId, "outbox", id))
         if (encrypted.size.toLong() > quotaBytes) throw OpenVikingQueueFull()
@@ -68,6 +96,30 @@ internal class OpenVikingOutboxRepository(
         ))
         dao.updateSession(session.copy(nextSeq = session.nextSeq + 1))
         true
+    }
+
+    private fun newSession(connection: String, scope: String, epoch: Int): OpenVikingSessionEntity {
+        val id = OpenVikingSessionScopes.POLICY_SESSION_PREFIX + UUID.randomUUID()
+        return OpenVikingSessionEntity(id, connection, scope, epoch, id)
+    }
+
+    /** 旧远程会话无法更新提取策略。保留已上传历史，只迁移仍有本地载荷的消息。 */
+    suspend fun rotateLegacySessions(connection: String) = database.withTransaction {
+        dao.sessions(connection).forEach { rotateLegacySession(it) }
+    }
+
+    private suspend fun rotateLegacySession(session: OpenVikingSessionEntity) {
+        if (!OpenVikingSessionScopes.needsRotation(session)) return
+        val oldKey = session.localScopeKey
+        dao.updateSession(session.copy(localScopeKey = OpenVikingSessionScopes.readOnlyKey(oldKey)))
+        if (dao.hasUnacknowledged(session.id)) {
+            // 旧的显式保存队列没有会话来源，只允许提取共享事实。
+            val replacement = newSession(session.connectionId, OpenVikingSessionScopes.replacementKey(oldKey), session.contextEpoch)
+                .copy(nextSeq = session.nextSeq)
+            check(dao.insertSession(replacement) != -1L)
+            dao.moveUnacknowledged(session.id, replacement.id)
+        }
+        dao.supersedeUnsettledOperations(session.id)
     }
 
     private suspend fun ensureState(connection: String) {
@@ -128,7 +180,9 @@ internal class OpenVikingOutboxRepository(
     }
 
     suspend fun claimCreate(session: OpenVikingSessionEntity): OpenVikingOperationEntity = database.withTransaction {
-        newOperation(session, "CREATE", json.encodeToString(CreateSessionRequest(session.remoteSessionId))).also { dao.insertOperation(it) }
+        check(!OpenVikingSessionScopes.isReadOnly(session))
+        val request = CreateSessionRequest(session.remoteSessionId, memoryPolicy = OpenVikingSessionScopes.policy(session.localScopeKey))
+        newOperation(session, "CREATE", json.encodeToString(request)).also { dao.insertOperation(it) }
     }
 
     suspend fun isClosed(session: OpenVikingSessionEntity): Boolean =

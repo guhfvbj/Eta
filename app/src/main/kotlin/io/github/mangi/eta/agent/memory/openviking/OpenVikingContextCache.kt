@@ -54,7 +54,10 @@ internal class OpenVikingContextCache(
     }
 
     @Serializable
-    data class Window(val opened: Boolean = false, val spent: Int = 0, val uris: List<String> = emptyList()) {
+    data class Window(
+        val opened: Boolean = false, val spent: Int = 0, val uris: List<String> = emptyList(),
+        val assistantOpeningKey: String? = null,
+    ) {
         fun exclusions(): List<String> = uris.flatMap { uri ->
             if ('.' in uri.substringAfterLast('/')) listOf(uri)
             else listOf("$uri/.abstract.md", "$uri/.overview.md")
@@ -66,16 +69,19 @@ internal class OpenVikingContextCache(
 
     suspend fun freezeTurn(connection: String, scope: String, id: String, epoch: Int,
         opening: String, recall: String, recalledUris: List<String>, openingComplete: Boolean = false,
+        assistantOpeningKey: String? = null,
     ): String = db.withTransaction {
         frozen(connection, scope, id, epoch)?.let { return@withTransaction it }
         val window = window(connection, scope, epoch)
-        val first = opening.takeUnless { window.opened }.orEmpty()
+        val alreadyOpened = if (assistantOpeningKey == null) window.opened else window.assistantOpeningKey == assistantOpeningKey
+        val first = opening.takeUnless { alreadyOpened }.orEmpty()
         val block = OpenVikingContextProjection.render(listOf(first, recall).filter(String::isNotBlank).joinToString("\n\n"))
         freeze(connection, scope, id, epoch, block)
         val next = Window(
             opened = window.opened || first.isNotBlank() || openingComplete,
             spent = window.spent + estimateOpenVikingTokens(recall),
             uris = (window.uris + recalledUris).asReversed().distinct().take(200).asReversed(),
+            assistantOpeningKey = assistantOpeningKey?.takeIf { openingComplete } ?: window.assistantOpeningKey,
         )
         if (next != window) putValue(connection, "window", windowKey(scope, epoch), Json.encodeToString(Window.serializer(), next))
         block

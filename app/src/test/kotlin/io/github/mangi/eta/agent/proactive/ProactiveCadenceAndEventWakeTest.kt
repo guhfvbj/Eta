@@ -14,7 +14,7 @@ import java.time.ZoneId
 
 class ProactiveCadenceAndEventWakeTest {
     private val now = LocalDateTime.of(2026, 12, 1, 12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    private val enabled = ProactiveSettings(notificationWakeEnabled = true, quietHoursEnabled = false)
+    private val enabled = ProactiveSettings(patrolNotificationsEnabled = true, notificationWakeEnabled = true, quietHoursEnabled = false)
 
     @Test
     fun dedupNormalizesCaseWhitespaceAndPunctuationAndLetsUserReopenTopic() {
@@ -61,6 +61,7 @@ class ProactiveCadenceAndEventWakeTest {
         assertNull(ProactiveEventWakeBridge.queuedAt(now, 0, now - 30_000, enabled, false))
         assertNull(ProactiveEventWakeBridge.queuedAt(now, 0, 0, enabled, true))
         assertNull(ProactiveEventWakeBridge.queuedAt(now, 0, 0, enabled.copy(notificationWakeEnabled = false), false))
+        assertNull(ProactiveEventWakeBridge.queuedAt(now, 0, 0, enabled.copy(patrolNotificationsEnabled = false), false))
         assertNull(ProactiveEventWakeBridge.queuedAt(now, 0, 0,
             enabled.copy(quietHoursEnabled = true, quietStartHour = 11, quietEndHour = 13), false))
         assertEquals(first, ProactiveEventWakeBridge.queuedAt(now, 0, now - ProactiveEventWakeBridge.WAKE_COOLDOWN_MS,

@@ -16,6 +16,25 @@ import org.junit.Test
 
 class ProactiveReadOnlyGateTest {
     @Test
+    fun notificationReadsFollowPatrolOptInWithoutChangingInteractiveTools() {
+        fun catalog(unattended: Boolean, enabled: Boolean) = AgentToolDirectory.schemas(AgentToolDirectory.build(
+            terminalTools = false, browserTools = false, deviceDirectTools = true, deviceSensitiveReadTools = true,
+            deviceSensitiveActionTools = false, skillGitHubDiscovery = false, skillGitHubInstall = false,
+            memoryTools = false, memoryWritable = false, capabilities = AgentToolCapabilities(rootAvailable = true),
+            localWebSearch = false, disabledTools = emptySet(), unattendedPatrol = unattended,
+            patrolNotificationsEnabled = enabled,
+        )).keys
+        for (name in listOf("recent_notifications", "search_notification_history")) {
+            assertTrue(ProactiveReadOnlyGate.blocksNotificationTool(name, unattendedPatrol = true, patrolNotificationsEnabled = false))
+            assertFalse(ProactiveReadOnlyGate.blocksNotificationTool(name, unattendedPatrol = false, patrolNotificationsEnabled = false))
+            assertFalse(name in catalog(unattended = true, enabled = false))
+            assertTrue(name in catalog(unattended = true, enabled = true))
+            assertTrue(name in catalog(unattended = false, enabled = false))
+        }
+        assertTrue("search_personal_orders" in catalog(unattended = true, enabled = false))
+    }
+
+    @Test
     fun automaticPatrolCatalogOpensReadsAndKeepsMutationToolsHidden() {
         val automatic = setOf(ProactiveTurnOrigin.HEARTBEAT, ProactiveTurnOrigin.FEED, ProactiveTurnOrigin.GOAL_CHECK)
         assertEquals(automatic, ProactiveTurnOrigin.entries.filter(ProactiveReadOnlyGate::appliesTo).toSet())

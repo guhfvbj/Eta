@@ -10,6 +10,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -120,9 +121,39 @@ internal class OpenVikingHttpClient(
         query = mapOf("uri" to uri, "recursive" to "false", "wait" to "false"), mutation = true)
 
     override fun createSession(request: CreateSessionRequest) {
+        val types = request.memoryPolicy.memoryTypes
+        var unavailable = emptySet<String>()
         try {
-            raw("POST", listOf("api", "v1", "sessions"), json.encodeToString(request), mutation = true)
+            postSession(request) { body -> unavailable = rejectedMemoryTypes(body) }
         } catch (failure: OpenVikingApiException) {
+            if (types == null || types == SessionMemoryPolicy.assistantFallback ||
+                failure.httpStatus !in setOf(400, 422)
+            ) throw failure
+            val fallback = when {
+                SessionMemoryPolicy.ASSISTANT_TYPE in types -> SessionMemoryPolicy.assistantFallback
+                unavailable.isNotEmpty() -> types.filterNot {
+                    it in unavailable || it == "experiences" && unavailable.any { name -> name in setOf("cases", "trajectories") }
+                }
+                else -> null
+            }
+            postSession(request.copy(memoryPolicy = request.memoryPolicy.copy(memoryTypes = fallback)))
+        }
+    }
+
+    private fun rejectedMemoryTypes(body: String): Set<String> {
+        val value = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return emptySet()
+        val message = ((value["error"] as? JsonObject)?.get("message") ?: value["detail"]) as? JsonPrimitive
+        val prefix = "Unknown memory_policy.memory_types: "
+        return message?.content?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.split(',')
+            ?.map(String::trim)?.filter { it in SessionMemoryPolicy.regularTypes }?.toSet().orEmpty()
+    }
+
+    private fun postSession(request: CreateSessionRequest, onValidationError: ((String) -> Unit)? = null) {
+        try {
+            raw("POST", listOf("api", "v1", "sessions"), json.encodeToString(request), mutation = true,
+                onValidationError = onValidationError)
+        } catch (failure: OpenVikingApiException) {
+            // UUID idempotency: only the persisted policy-bearing CREATE may be replayed.
             if (failure.httpStatus != 409) throw failure
         }
     }
@@ -157,6 +188,7 @@ internal class OpenVikingHttpClient(
         method: String, path: List<String>, body: String? = null,
         query: Map<String, String> = emptyMap(), envelope: Boolean = true,
         mutation: Boolean = false, unwrap: Boolean = true, deadlineMs: Long = if (mutation) mutationTimeoutMs else timeoutMs,
+        onValidationError: ((String) -> Unit)? = null,
     ): JsonElement {
         val startedSending = AtomicBoolean(false)
         val userCancelled = AtomicBoolean(false)
@@ -181,6 +213,9 @@ internal class OpenVikingHttpClient(
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
+                    if (onValidationError != null && response.code in setOf(400, 422)) {
+                        runCatching { response.peekBody(4096).string() }.getOrNull()?.let(onValidationError)
+                    }
                     val code = when (response.code) {
                         401, 403 -> OpenVikingErrorCode.AUTH_FAILED
                         429 -> OpenVikingErrorCode.RATE_LIMITED

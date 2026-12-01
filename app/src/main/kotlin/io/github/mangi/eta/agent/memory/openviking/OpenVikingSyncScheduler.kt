@@ -98,6 +98,10 @@ internal object OpenVikingSyncScheduler {
         dao.deleteExpiredCaptureDrafts(connection, now)
         val state = dao.syncState(connection)
         if (state?.pausedReason != null) return null
+        val sessions = dao.sessions(connection)
+        if (sessions.any(OpenVikingSessionScopes::needsRotation)) {
+            return maxOf(now + 1_000, (state?.leaseUntil ?: 0) + 1_000)
+        }
         val ops = dao.activeOperations(connection)
         val candidates = ops.filter { it.state == "POLLING" }.map { maxOf(now + 1_000, it.nextAttemptAt) }.toMutableList()
         // After process death a SENDING operation may be the only remaining work. Wake after
@@ -109,7 +113,7 @@ internal object OpenVikingSyncScheduler {
         if (retry.isNotEmpty()) return (candidates + retry.map { maxOf(now + 1_000, it.nextAttemptAt) }).minOrNull()
         val availableAt = maxOf(now + 1_000, (state?.leaseUntil ?: 0) + 1_000)
         val extracting = ops.filter { it.state == "POLLING" }.mapTo(mutableSetOf()) { it.sessionId }
-        for (session in dao.sessions(connection)) {
+        for (session in sessions.filterNot(OpenVikingSessionScopes::isReadOnly)) {
             if (dao.pending(session.id).isNotEmpty()) candidates += availableAt
             if (session.id in extracting || session.ackedSeq <= session.archivedSeq) continue
             val priority = force || dao.cache(connection, "closed_epoch", "${session.localScopeKey}:${session.contextEpoch}") != null ||

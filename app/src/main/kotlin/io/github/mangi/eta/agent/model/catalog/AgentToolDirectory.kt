@@ -29,6 +29,7 @@ internal object AgentToolDirectory {
         stateToolAccess: AssistantStateToolAccess = AssistantStateToolAccess.NONE,
         readOnlyFileTools: Boolean = config.terminalTools,
         unattendedPatrol: Boolean = false,
+        patrolNotificationsEnabled: Boolean = false,
     ): JSONArray = build(
         terminalTools = config.terminalTools,
         browserTools = config.browserTools,
@@ -51,6 +52,7 @@ internal object AgentToolDirectory {
         stateToolAccess = stateToolAccess,
         readOnlyFileTools = readOnlyFileTools,
         unattendedPatrol = unattendedPatrol,
+        patrolNotificationsEnabled = patrolNotificationsEnabled,
     )
 
     fun build(
@@ -77,6 +79,7 @@ internal object AgentToolDirectory {
         stateToolAccess: AssistantStateToolAccess = AssistantStateToolAccess.NONE,
         readOnlyFileTools: Boolean = terminalTools,
         unattendedPatrol: Boolean = false,
+        patrolNotificationsEnabled: Boolean = false,
     ): JSONArray {
         if (rewriteReply) return JSONArray()
         val tools = AgentToolCatalog.build(
@@ -106,6 +109,7 @@ internal object AgentToolDirectory {
         schemas(tools).forEach { (name, schema) ->
             if (Prefs.isToolEnabledInSet(name, disabledTools) &&
                 (!unattendedPatrol || !ProactiveReadOnlyGate.blocksLocalTool(name)) &&
+                !ProactiveReadOnlyGate.blocksNotificationTool(name, unattendedPatrol, patrolNotificationsEnabled) &&
                 (restrictedToolNames == null || name in restrictedToolNames)) {
                 permitted.put(schema)
             }

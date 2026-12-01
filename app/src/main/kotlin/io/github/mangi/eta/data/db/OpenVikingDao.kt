@@ -22,12 +22,22 @@ internal interface OpenVikingDao {
     @Query("SELECT * FROM openviking_sessions WHERE connection_id=:connection AND local_scope_key=:scope AND context_epoch=:epoch LIMIT 1")
     suspend fun scopedSession(connection: String, scope: String, epoch: Int): OpenVikingSessionEntity?
     @Query("SELECT * FROM openviking_sessions WHERE connection_id=:connection ORDER BY id") suspend fun sessions(connection: String): List<OpenVikingSessionEntity>
+    @Query("SELECT * FROM openviking_sessions WHERE connection_id=:connection AND local_scope_key=:scope AND context_epoch<=:epoch AND remote_created=1 AND acked_seq>0 ORDER BY context_epoch DESC LIMIT 5")
+    suspend fun earlierSessions(connection: String, scope: String, epoch: Int): List<OpenVikingSessionEntity>
+    @Query("SELECT COALESCE(SUM(extracted_seq),0) FROM openviking_sessions WHERE connection_id=:connection AND local_scope_key IN (:scope,:legacy) AND context_epoch<:epoch")
+    suspend fun earlierExtractedSequence(connection: String, scope: String, legacy: String, epoch: Int): Long
     @Insert suspend fun insertOutbox(row: OpenVikingOutboxEntity)
     @Update suspend fun updateOutbox(row: OpenVikingOutboxEntity)
     @Query("SELECT * FROM openviking_outbox WHERE session_id=:session AND source_message_key=:source AND capture_version=:version LIMIT 1")
     suspend fun source(session: String, source: String, version: Int): OpenVikingOutboxEntity?
     @Query("SELECT * FROM openviking_outbox WHERE session_id=:session AND state='PENDING' ORDER BY seq LIMIT 20")
     suspend fun pending(session: String): List<OpenVikingOutboxEntity>
+    @Query("SELECT EXISTS(SELECT 1 FROM openviking_outbox WHERE session_id=:session AND state!='ACKNOWLEDGED')")
+    suspend fun hasUnacknowledged(session: String): Boolean
+    @Query("UPDATE openviking_outbox SET session_id=:target, state='PENDING', operation_id=NULL WHERE session_id=:source AND state!='ACKNOWLEDGED'")
+    suspend fun moveUnacknowledged(source: String, target: String)
+    @Query("UPDATE openviking_operations SET state='SUPERSEDED', request_cipher=X'' WHERE session_id=:session AND state IN ('SENDING','UNCERTAIN','RETRY')")
+    suspend fun supersedeUnsettledOperations(session: String)
     @Query("SELECT * FROM openviking_outbox WHERE operation_id=:operation ORDER BY seq") suspend fun operationMessages(operation: String): List<OpenVikingOutboxEntity>
     @Query("SELECT COALESCE(SUM(byte_count),0) FROM openviking_outbox WHERE connection_id=:connection AND state!='ACKNOWLEDGED'")
     suspend fun queuedBytes(connection: String): Long

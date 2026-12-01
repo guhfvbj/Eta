@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.tool
 
+import io.github.mangi.eta.data.model.PersonalAssistantSession
 import io.github.mangi.eta.data.model.ToolRecipe
 import io.github.mangi.eta.agent.model.catalog.AgentPatrolToolCatalog
 import io.github.mangi.eta.agent.tool.personal.AgentPatrolTools
@@ -132,6 +133,7 @@ internal class AgentLocalTools(
     private val stagedPatrol: Boolean = false,
     private val backgroundLocalInspection: () -> Boolean = readOnlyFileToolsEnabled,
     private val approvePatrolQuery: ((String, ToolRiskAssessment) -> AgentModelClient.ToolResult?)? = null,
+    private val patrolNotificationsEnabled: () -> Boolean = { false },
 ) : AgentModelClient.ToolExecutor, AutoCloseable {
 
     private val closed = AtomicBoolean(false)
@@ -148,6 +150,7 @@ internal class AgentLocalTools(
         root = rootCommandExecutor,
         rootAvailable = rootAvailable,
         foregroundAction = ::executeForegroundIntent,
+        notificationSourcesEnabled = { !unattendedPatrol || patrolNotificationsEnabled() },
     )
     private val patrolTools = AgentPatrolTools(context, rootCommandExecutor, rootAvailable)
     private val imageTools = AgentImageTools(context, rootCommandExecutor, rootAvailable, imageBudgetProvider)
@@ -261,7 +264,9 @@ internal class AgentLocalTools(
         isClosed = closed::get,
     )
 
-    private val remoteTools = OpenVikingTools(context) { openVikingAllowed && (memoryWritable || readOnlyOpenViking) }
+    private val remoteTools = OpenVikingTools(
+        context, personalAssistant = originConversationId == PersonalAssistantSession.CONVERSATION_ID,
+    ) { openVikingAllowed && (memoryWritable || readOnlyOpenViking) }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -290,6 +295,9 @@ internal class AgentLocalTools(
 
     override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         if (closed.get()) throw AgentRunCancelledException()
+        if (unattendedPatrol && ProactiveReadOnlyGate.isNotificationTool(toolCall.name) && !patrolNotificationsEnabled()) {
+            return textResult(errorResult(ProactiveReadOnlyGate.NOTIFICATIONS_DISABLED, "系统通知巡检已关闭"))
+        }
         if (unattendedPatrol && ProactiveReadOnlyGate.blocksLocalTool(toolCall.name)) {
             return textResult(errorResult("PATROL_READ_ONLY", "后台巡检不允许此工具"))
         }

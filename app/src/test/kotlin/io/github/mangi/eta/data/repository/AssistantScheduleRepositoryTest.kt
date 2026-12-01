@@ -59,6 +59,7 @@ class AssistantScheduleRepositoryTest {
         assertFalse(old.heartbeatEnabled)
         assertTrue(old.highPrecisionWake)
         assertFalse(old.notificationWakeEnabled)
+        assertFalse(old.patrolNotificationsEnabled)
         assertFalse(old.calendarWakeEnabled)
         val settings = old.copy(backgroundLocalInspection = false)
         val encoded = Json.encodeToString(ProactiveSettings.serializer(), settings)

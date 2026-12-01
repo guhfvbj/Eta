@@ -21,6 +21,19 @@ class ProactivePatrolSnapshotTest {
     private val notification = NotificationRecord("n", "other", "New event", "Meeting moved", null, now)
 
     @Test
+    fun disabledNotificationPatrolLeavesNoFingerprintDeltaOrPromptFields() {
+        val disabled = empty.copy(patrolNotificationsEnabled = false)
+        val withCachedData = disabled.copy(notifications = listOf(notification), triggerNotifications = listOf(notification),
+            notificationWindowSince = now - 3000, notificationsTruncated = true)
+        assertEquals(disabled.signalFingerprint, withCachedData.signalFingerprint)
+        assertFalse(withCachedData.hasMaterialDelta(previous.copy(baseline = disabled.settledFingerprint)))
+        val json = JSONObject(withCachedData.toPromptJson())
+        assertFalse(json.has("notifications"))
+        assertFalse(json.has("trigger_notifications"))
+        assertFalse(json.has("notification_window_since_exclusive"))
+    }
+
+    @Test
     fun ownPackageAndVerificationCodesCannotChangeFingerprint() {
         val ignored = listOf(notification.copy(packageName = "eta"),
             notification.copy(id = "otp", text = "OTP: 123456"), notification.copy(id = "code", title = "验证码 654321"))

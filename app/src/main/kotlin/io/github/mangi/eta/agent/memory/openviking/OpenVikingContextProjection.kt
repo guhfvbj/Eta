@@ -15,7 +15,7 @@ internal object OpenVikingContextProjection {
         RegexOption.IGNORE_CASE,
     )
     private val dataTags = Regex(
-        """</?(?:user-profile|available-memories|available-skills|memory)(?=[\s/>]|$)[^>\r\n]*>?""",
+        """</?(?:user-profile|personal-assistant-memory|available-memories|available-skills|memory)(?=[\s/>]|$)[^>\r\n]*>?""",
         RegexOption.IGNORE_CASE,
     )
 

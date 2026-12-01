@@ -173,7 +173,8 @@ internal object ProactiveRunner {
                 }
                 val delta = if (heartbeat) {
                     val checkpoint = ProactivePatrolSnapshot.checkpoint(prefs, run.startedAt)
-                    val snapshot = ProactivePatrolSnapshot.collect(app, run.startedAt, checkpoint, wakeSource, notificationWindowSince)
+                    val snapshot = ProactivePatrolSnapshot.collect(app, run.startedAt, checkpoint, wakeSource,
+                        notificationWindowSince, settings.patrolNotificationsEnabled)
                     if (snapshot.shouldSkip(settings.localPrecheckEnabled, checkpoint)) {
                         finish(app, run.copy(modelLabel = app.getString(R.string.assistant_precheck_model_label)),
                             origin, settings, ProactiveRunStatus.QUIET, app.getString(R.string.assistant_precheck_skipped))
@@ -308,9 +309,13 @@ internal object ProactiveRunner {
                     ProactiveGoalRepository.get(id, context)?.let { it.enabled && ProactiveGoalStatus.schedules(it.status) } == true
                 },
             ) { stage ->
-                if (automatic && ProactiveScheduleCalculator.isQuiet(System.currentTimeMillis(),
-                        RuntimeConfigRepository.proactiveSettings())
-                ) return@run AgentRuntimeWire.RunResult(stage.runId, false, "", error = "已进入安静时段")
+                if (automatic || settings.patrolNotificationsEnabled && origin != ProactiveTurnOrigin.ROUTINE) {
+                    val live = RuntimeConfigRepository.proactiveSettings()
+                    if (automatic && ProactiveScheduleCalculator.isQuiet(System.currentTimeMillis(), live))
+                        return@run AgentRuntimeWire.RunResult(stage.runId, false, "", error = "已进入安静时段")
+                    if (origin != ProactiveTurnOrigin.ROUTINE && settings.patrolNotificationsEnabled && !live.patrolNotificationsEnabled)
+                        return@run AgentRuntimeWire.RunResult(stage.runId, false, "", error = "系统通知巡检已关闭")
+                }
                 try {
                     runInterruptible { client.run(stage) { } }
                 } catch (cancelled: CancellationException) {
@@ -331,6 +336,9 @@ internal object ProactiveRunner {
             val now = System.currentTimeMillis()
             val database = EtaDatabase.get(context)
             val liveSettings = RuntimeConfigRepository.proactiveSettings()
+            if (origin != ProactiveTurnOrigin.ROUTINE && settings.patrolNotificationsEnabled && !liveSettings.patrolNotificationsEnabled) {
+                return finish(context, currentRun, origin, liveSettings, ProactiveRunStatus.CANCELLED, "系统通知巡检已关闭")
+            }
             if (automatic && ProactiveScheduleCalculator.isQuiet(now, liveSettings)) {
                 return finish(context, currentRun, origin, liveSettings, ProactiveRunStatus.TIMEOUT, "已进入安静时段")
             }

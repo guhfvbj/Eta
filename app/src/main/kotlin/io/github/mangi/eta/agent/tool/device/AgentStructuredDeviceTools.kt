@@ -36,6 +36,7 @@ import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
+import io.github.mangi.eta.agent.tool.ProactiveReadOnlyGate
 import io.github.mangi.eta.agent.tool.chat.ChatImageSearchTools
 import io.github.mangi.eta.agent.tool.personal.AgentColorOsMemoryTools
 import io.github.mangi.eta.agent.tool.personal.AgentPersonalContextTools
@@ -49,6 +50,7 @@ internal class AgentStructuredDeviceTools(
     private val rootAvailable: () -> Boolean = { RootAccess.isGranted },
     private val colorOs: () -> Boolean = { AgentToolCapabilities.isColorOsDevice() },
     private val foregroundAction: (String, () -> JSONObject) -> JSONObject = { _, action -> action() },
+    private val notificationSourcesEnabled: () -> Boolean = { true },
 ) {
     private val chatImages = ChatImageSearchTools(root)
     private val colorOsMemoryTools = AgentColorOsMemoryTools(context, root)
@@ -184,17 +186,19 @@ internal class AgentStructuredDeviceTools(
     private fun searchPersonalOrders(args: JSONObject): AgentModelClient.ToolResult {
         val limit = args.optInt("limit", 10).coerceIn(1, 30)
         val query = args.optString("query").trim()
+        val notificationsEnabled = notificationSourcesEnabled()
+        val notificationHint = if (notificationsEnabled) "；仍可查询已授权的通知历史" else ""
         val memoryResult =
             if (!rootAvailable()) {
                 JSONObject()
                     .put("ok", false)
                     .put("code", "ROOT_REQUIRED")
-                    .put("message", "系统记忆来源需要设备 Root 权限；仍可查询已授权的通知历史")
+                    .put("message", "系统记忆来源需要设备 Root 权限$notificationHint")
             } else if (!colorOs()) {
                 JSONObject()
                     .put("ok", false)
                     .put("code", "DEVICE_UNSUPPORTED")
-                    .put("message", "此设备不支持系统记忆来源；仍可查询已授权的通知历史")
+                    .put("message", "此设备不支持系统记忆来源$notificationHint")
             } else
                 runCatching {
                     JSONObject(colorOsMemoryTools.searchOrders(args).content)
@@ -203,7 +207,9 @@ internal class AgentStructuredDeviceTools(
                         JSONObject().put("ok", false).put("code", "COLOROS_MEMORY_QUERY_FAILED")
                     }
         val notificationResult =
-            if (AgentNotificationHistoryService.isEnabled(context)) {
+            if (!notificationsEnabled) {
+                JSONObject().put("ok", false).put("code", ProactiveReadOnlyGate.NOTIFICATIONS_DISABLED)
+            } else if (AgentNotificationHistoryService.isEnabled(context)) {
                 runCatching {
                     val raw =
                         JSONObject(

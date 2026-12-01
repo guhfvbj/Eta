@@ -23,7 +23,7 @@ internal enum class HeartbeatWakeSource {
     fun enabled(settings: ProactiveSettings): Boolean = settings.enabled && settings.heartbeatEnabled && when (this) {
         MANUAL -> true
         PERIODIC, MORNING_FIRST_WAVE -> settings.periodicHeartbeatEnabled
-        NOTIFICATION -> settings.notificationWakeEnabled
+        NOTIFICATION -> settings.notificationPatrolWakeEnabled
         CALENDAR -> settings.calendarWakeEnabled
     }
 }

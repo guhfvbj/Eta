@@ -18,6 +18,21 @@ class AgentStateFilesRepositoryTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test
+    fun assistantLocalMemoryIsOptionalAndBlankMemoryIsOmitted() {
+        val root = temporary.newFolder()
+        val memory = AgentMemoryStore(root)
+        val store = AgentStateFilesStore(root, memory)
+        assertNull(store.prompt(true, includeLocalMemory = true).memory)
+        memory.replaceAll("Long-term local fact")
+        assertEquals("Long-term local fact", store.prompt(true, includeLocalMemory = true).memory)
+        assertNull(store.prompt(true, includeLocalMemory = false).memory)
+        assertNull(store.prompt(false, includeLocalMemory = true).memory)
+        assertEquals("Long-term local fact", memory.snapshot().content)
+        memory.replaceAll("")
+        assertNull(store.prompt(true, includeLocalMemory = true).memory)
+    }
+
+    @Test
     fun stateFilesAreSeededAndHeartbeatEditsChangePrompts() {
         val root = temporary.newFolder()
         val store = AgentStateFilesStore(root)

@@ -1,6 +1,8 @@
 package io.github.mangi.eta.agent.memory.openviking
 
 import android.app.Application
+import io.github.mangi.eta.data.model.PersonalAssistantSession
+import io.github.mangi.eta.data.model.openVikingHash
 import io.github.mangi.eta.data.repository.OpenVikingPayloadCipher
 import io.github.mangi.eta.data.repository.OpenVikingSecretsUnavailable
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,60 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class OpenVikingSyncCoordinatorTest {
+    @Test fun assistantChatAndExplicitStoresUseTheirOwnExtractionPolicy() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            val api = FakeOpenVikingApi()
+            val scopes = listOf(PersonalAssistantSession.CONVERSATION_ID, "eta-explicit-stores-assistant", "regular-chat", "eta-explicit-stores")
+            for (scope in scopes) f.outbox.enqueue(f.connection, scope, "source:$scope", 1,
+                AddMessageRequest("user", "New preference", turnId = scope), 20)
+            f.coordinator.sync(f.settings, api, force = true)
+            assertEquals(scopes.size, api.creates.get())
+            val requests = api.createRequests.associateBy { it.sessionId }
+            for (scope in scopes) {
+                val id = checkNotNull(f.outbox.dao.scopedSession(f.connection, openVikingHash(scope), 0)).remoteSessionId
+                val policy = requests.getValue(id).memoryPolicy
+                assertFalse(policy.workingMemory.enabled)
+                val types = checkNotNull(policy.memoryTypes)
+                if (scope in scopes.take(2)) {
+                    assertEquals(listOf("personal_assistant", "events", "entities", "preferences"), types)
+                    assertFalse(types.any { it in setOf("soul", "identity") })
+                } else {
+                    assertFalse("personal_assistant" in types)
+                    assertTrue(types.containsAll(listOf("soul", "identity", "experiences")))
+                }
+            }
+        }
+    }
+
+    @Test fun legacyAssistantRemoteHistoryIsRetainedWithoutSendingACommitToIt() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            val scope = PersonalAssistantSession.CONVERSATION_ID
+            suspend fun add(id: String) = f.outbox.enqueue(f.connection, scope, id, 1,
+                AddMessageRequest("user", id, turnId = id), 20)
+            add("acknowledged")
+            val dao = f.outbox.dao
+            val session = dao.sessions(f.connection).single()
+            f.outbox.acknowledge(f.outbox.claimCreate(session))
+            f.outbox.acknowledge(checkNotNull(f.outbox.claimBatch(session)))
+            add("unsent")
+            dao.updateSession(checkNotNull(dao.session(session.id)).copy(remoteSessionId = "eta-legacy"))
+
+            val api = FakeOpenVikingApi()
+            f.coordinator.sync(f.settings, api, force = true)
+            assertEquals(listOf("unsent"), api.uploaded.map { it.content })
+            assertEquals(1, api.commits.get())
+            val historical = checkNotNull(dao.session(session.id))
+            assertTrue(OpenVikingSessionScopes.isReadOnly(historical))
+            assertEquals("eta-legacy", historical.remoteSessionId)
+            assertEquals(1L, historical.ackedSeq)
+            assertEquals(0L, historical.archivedSeq)
+            val replacement = checkNotNull(dao.scopedSession(f.connection, openVikingHash(scope), 0))
+            assertEquals(replacement.remoteSessionId, api.createRequests.single().sessionId)
+            assertEquals(SessionMemoryPolicy.assistantTypes, api.createRequests.single().memoryPolicy.memoryTypes)
+            assertFalse(add("acknowledged"))
+        }
+    }
+
     @Test fun thresholdCommitAndSparseTaskPollingHaveSeparateWatermarks() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
             val api = FakeOpenVikingApi()

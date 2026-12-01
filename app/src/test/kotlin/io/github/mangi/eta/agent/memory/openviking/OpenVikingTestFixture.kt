@@ -43,6 +43,7 @@ internal class OpenVikingTestFixture(context: Context, quota: Long = 10L * 1024 
 
 internal class FakeOpenVikingApi : OpenVikingSyncApi {
     val creates = AtomicInteger()
+    val createRequests = java.util.concurrent.CopyOnWriteArrayList<CreateSessionRequest>()
     val batches = AtomicInteger()
     val commits = AtomicInteger()
     val commitRequests = java.util.concurrent.CopyOnWriteArrayList<CommitRequest>()
@@ -58,7 +59,11 @@ internal class FakeOpenVikingApi : OpenVikingSyncApi {
         maxInFlight.updateAndGet { maxOf(it, count) }
         try { if (delayMs > 0) Thread.sleep(delayMs); return block() } finally { inFlight.decrementAndGet() }
     }
-    override fun createSession(request: CreateSessionRequest) = call { creates.incrementAndGet(); Unit }
+    override fun createSession(request: CreateSessionRequest) = call {
+        creates.incrementAndGet()
+        createRequests += request
+        Unit
+    }
     override fun addMessages(sessionId: String, request: BatchAddMessageRequest) = call {
         batches.incrementAndGet()
         batchFailure?.let { throw it }

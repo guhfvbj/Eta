@@ -205,6 +205,7 @@ class LocaleResourcesTest {
             R.string.assistant_schedule_overview to listOf("Live schedule", "实时排程", "即時排程"),
             R.string.assistant_health_title to listOf("Background reliability", "后台运行健康", "背景執行狀態"),
             R.string.assistant_high_precision_wake to listOf("High-precision wake", "高精度唤醒", "高精確度喚醒"),
+            R.string.assistant_patrol_notifications to listOf("Inspect system notifications", "巡检系统通知", "巡檢系統通知"),
             R.string.assistant_notification_wake to listOf("Wake on important notifications", "重要通知触发巡检", "重要通知觸發巡檢"),
             R.string.assistant_calendar_wake to listOf("Wake before calendar events", "日程临近时触发巡检", "行程將至時觸發巡檢"),
             R.string.assistant_background_inspection to listOf("Read local data during background patrols",

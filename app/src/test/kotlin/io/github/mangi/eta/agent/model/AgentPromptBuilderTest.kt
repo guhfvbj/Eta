@@ -78,12 +78,26 @@ class AgentPromptBuilderTest {
                     assertFalse(prompt.contains("local persona") || prompt.contains("local wake rules"))
                 }
             }
+            val withoutLocalMemory = AgentPromptBuilder.buildSystemMessages(
+                modelConfig("", terminalTools = false, browserTools = false),
+                SkillContext.EMPTY, AgentMemoryContext.DISABLED, false, openVikingEnabled = true,
+                openVikingTools = tools, assistantState = store.prompt(true, includeLocalMemory = false),
+            ).systemContents().joinToString("\n")
+            val localFiles = AgentStateFile.entries.filterNot { it == AgentStateFile.MEMORY }
+            localFiles.forEach { file ->
+                assertTrue(file.fileName, withoutLocalMemory.contains(file.fileName))
+                assertTrue(file.fileName, withoutLocalMemory.contains(profile.getValue(file)))
+            }
+            assertFalse(withoutLocalMemory.contains(AgentStateFile.MEMORY.fileName))
+            assertFalse(withoutLocalMemory.contains(profile.getValue(AgentStateFile.MEMORY)))
+
             AgentStateFile.entries.forEach { file -> store.write(file, store.read(file).revision, "") }
             val blankState = AgentPromptBuilder.buildSystemMessages(
                 modelConfig("", terminalTools = false, browserTools = false),
                 SkillContext.EMPTY, AgentMemoryContext.DISABLED, false, assistantState = store.prompt(true),
             ).systemContents().joinToString("\n")
-            AgentStateFile.entries.forEach { assertTrue(it.fileName, blankState.contains(it.fileName)) }
+            localFiles.forEach { assertTrue(it.fileName, blankState.contains(it.fileName)) }
+            assertFalse(blankState.contains(AgentStateFile.MEMORY.fileName))
         } finally { root.deleteRecursively() }
     }
 

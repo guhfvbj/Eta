@@ -79,6 +79,7 @@ internal object ProactivePatrolSnapshot {
         val complete: Boolean = true,
         val notificationWindowSince: Long? = null,
         val notificationsTruncated: Boolean = false,
+        val patrolNotificationsEnabled: Boolean = true,
     ) {
         val imminentCalendar: Set<String> get() = calendar.upcoming
             .filter { it.start <= through + 2 * HOUR_MS }.mapTo(linkedSetOf()) { it.key }
@@ -93,8 +94,9 @@ internal object ProactivePatrolSnapshot {
         val settledFingerprint get() = fingerprint(includeDelta = false)
         val signalFingerprint get() = fingerprint(includeDelta = true)
 
-        fun hasMaterialDelta(previous: Checkpoint): Boolean = !complete || notificationsTruncated ||
-            notifications.isNotEmpty() || sms.count > 0 || failedTasks.isNotEmpty() ||
+        fun hasMaterialDelta(previous: Checkpoint): Boolean = !complete ||
+            (patrolNotificationsEnabled && (notificationsTruncated || notifications.isNotEmpty())) ||
+            sms.count > 0 || failedTasks.isNotEmpty() ||
             imminentGoals.isNotEmpty() || imminentCalendar.any { it !in previous.calendar } ||
             signalFingerprint != previous.baseline
 
@@ -106,6 +108,7 @@ internal object ProactivePatrolSnapshot {
         private fun fingerprint(includeDelta: Boolean): String {
             val fields = JSONArray().put(date.toString())
                 .put(includeDelta && source == HeartbeatWakeSource.MORNING_FIRST_WAVE)
+                .put(patrolNotificationsEnabled)
                 .put(calendar.dayCount).put(goals.count)
             calendar.upcoming.sortedBy { it.key }.forEach { fields.put(JSONArray().put("calendar").put(it.key)) }
             tasks.filter { it.enabled && it.nextRunAt?.let { at -> at <= through + 2 * HOUR_MS } == true }
@@ -118,8 +121,10 @@ internal object ProactivePatrolSnapshot {
                     .put(it.dueDate).put(it.nextCheckAt))
             }
             if (includeDelta) {
-                notifications.sortedWith(compareBy<NotificationRecord> { it.id }.thenBy { it.postedAt }).forEach {
-                    fields.put(JSONArray().put("notification").put(it.id).put(it.postedAt))
+                if (patrolNotificationsEnabled) {
+                    notifications.sortedWith(compareBy<NotificationRecord> { it.id }.thenBy { it.postedAt }).forEach {
+                        fields.put(JSONArray().put("notification").put(it.id).put(it.postedAt))
+                    }
                 }
                 failedTasks.sortedBy { it.id }.forEach {
                     fields.put(JSONArray().put("failed").put(it.id).put(it.lastStatus).put(it.lastRunAt))
@@ -136,10 +141,12 @@ internal object ProactivePatrolSnapshot {
                 .put("since_exclusive", Instant.ofEpochMilli(since).toString())
                 .put("through_inclusive", Instant.ofEpochMilli(through).toString())
                 .put("source", source.name).put("complete", complete)
-                .put("notifications_truncated", notificationsTruncated)
                 .put("calendar_24h_count", calendar.dayCount).put("active_goal_count", goals.count)
                 .put("sms_count_bounded", sms.count).put("sms_latest_at", sms.newestAt.takeIf { it > 0 } ?: JSONObject.NULL)
-            notificationWindowSince?.let { json.put("notification_window_since_exclusive", Instant.ofEpochMilli(it).toString()) }
+            if (patrolNotificationsEnabled) {
+                json.put("notifications_truncated", notificationsTruncated)
+                notificationWindowSince?.let { json.put("notification_window_since_exclusive", Instant.ofEpochMilli(it).toString()) }
+            }
             fun rows(name: String, items: List<JSONObject>) {
                 val result = JSONArray()
                 json.put(name, result)
@@ -152,7 +159,7 @@ internal object ProactivePatrolSnapshot {
                     }
                 }
             }
-            rows("trigger_notifications", triggerNotifications.take(12).map(::notificationJson))
+            if (patrolNotificationsEnabled) rows("trigger_notifications", triggerNotifications.take(12).map(::notificationJson))
             rows("calendar_4h", calendar.upcoming.map {
                 JSONObject().put("id", it.id).put("start", it.start)
                     .put("title", snippet(it.title, 120)).put("location", snippet(it.location, 80))
@@ -167,8 +174,10 @@ internal object ProactivePatrolSnapshot {
                     .put("progress", it.progress).put("due", it.dueDate ?: JSONObject.NULL)
                     .put("next_check_at", it.nextCheckAt ?: JSONObject.NULL)
             })
-            val triggerKeys = triggerNotifications.map { it.id to it.postedAt }.toSet()
-            rows("notifications", notifications.filter { (it.id to it.postedAt) !in triggerKeys }.take(20).map(::notificationJson))
+            if (patrolNotificationsEnabled) {
+                val triggerKeys = triggerNotifications.map { it.id to it.postedAt }.toSet()
+                rows("notifications", notifications.filter { (it.id to it.postedAt) !in triggerKeys }.take(20).map(::notificationJson))
+            }
             return escapeJson(json.toString())
         }
     }
@@ -199,21 +208,21 @@ internal object ProactivePatrolSnapshot {
 
     suspend fun collect(
         context: Context, now: Long, checkpoint: Checkpoint, source: HeartbeatWakeSource,
-        notificationWindowSince: Long?, zone: ZoneId = ZoneId.systemDefault(),
+        notificationWindowSince: Long?, patrolNotificationsEnabled: Boolean, zone: ZoneId = ZoneId.systemDefault(),
     ): Delta {
         val date = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val morning = source == HeartbeatWakeSource.MORNING_FIRST_WAVE
         val earliest = now - (if (morning) 24 else 12) * HOUR_MS
         val since = (checkpoint.coveredThrough ?: checkpoint.completedAt ?: earliest)
             .coerceIn(earliest, now)
-        val triggerSince = notificationWindowSince?.coerceIn(now - HOUR_MS, now)
-        val notifications = AtomicReference<Notifications>()
+        val triggerSince = notificationWindowSince?.takeIf { patrolNotificationsEnabled }?.coerceIn(now - HOUR_MS, now)
+        val notifications = AtomicReference<Notifications?>(if (patrolNotificationsEnabled) null else Notifications(emptyList(), emptyList()))
         val calendar = AtomicReference<CalendarSignals>()
         val tasks = AtomicReference<List<ScheduledTaskPatrolRow>>()
         val goals = AtomicReference<GoalSignals>()
         val sms = AtomicReference<SmsSignals>()
         withTimeoutOrNull(TIME_BUDGET_MS) {
-            launch { notifications.set(probe {
+            if (patrolNotificationsEnabled) launch { notifications.set(probe {
                 blockingRead { cancellation ->
                     if (!AgentNotificationHistoryService.isEnabled(context))
                         return@blockingRead Notifications(emptyList(), emptyList())
@@ -243,7 +252,7 @@ internal object ProactivePatrolSnapshot {
             notificationRows?.delta.orEmpty(), notificationRows?.trigger.orEmpty(),
             calendar.get() ?: CalendarSignals(), tasks.get().orEmpty(), goals.get() ?: GoalSignals(),
             sms.get() ?: SmsSignals(), listOf(notificationRows, calendar.get(), tasks.get(), goals.get(), sms.get()).none { it == null },
-            triggerSince, notificationRows?.truncated == true)
+            triggerSince, notificationRows?.truncated == true, patrolNotificationsEnabled)
     }
 
     private suspend fun <T> probe(read: suspend () -> T): T? = try {

@@ -174,6 +174,7 @@ internal object AgentModelClient {
         stateToolAccess: AssistantStateToolAccess = AssistantStateToolAccess.NONE,
         readOnlyFileTools: Boolean = config.terminalTools,
         unattendedPatrol: Boolean = false,
+        patrolNotificationsEnabled: Boolean = false,
         onEvent: (AgentEvent) -> Unit = {}
     ): ModelResponse.Text {
         config.validate()
@@ -209,6 +210,7 @@ internal object AgentModelClient {
                 stateToolAccess = stateToolAccess,
                 readOnlyFileTools = readOnlyFileTools,
                 unattendedPatrol = unattendedPatrol,
+                patrolNotificationsEnabled = patrolNotificationsEnabled,
             )
 
         val directory = fullDirectory(initialCapabilities)
@@ -226,7 +228,7 @@ internal object AgentModelClient {
                 it.startsWith(ToolRecipeConstants.TOOL_PREFIX) || it in AgentRecipeToolCatalog.names
             }.values))
             put(toolLoadingMode).put(mcpDeferred).put(allowRecipes)
-            if (unattendedPatrol) put("unattended-patrol").put(2).put(readOnlyFileTools)
+            if (unattendedPatrol) put("unattended-patrol").put(3).put(readOnlyFileTools).put(patrolNotificationsEnabled)
         }
         var epoch = FrozenPrefixState.Epoch(
             modelKey = "${config.providerId}:${AgentTokenEstimator.modelKey(config)}",

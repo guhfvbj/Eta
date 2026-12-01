@@ -2208,6 +2208,8 @@
     <string name="speech_api_key">API Key</string>
     <string name="assistant_high_precision_wake">高精度唤醒</string>
     <string name="assistant_high_precision_wake_hint">对晨间首波等准点唤醒使用 Android 闹钟排程，状态栏可能显示闹钟图标。日间周期巡检使用可合并的唤醒。</string>
+    <string name="assistant_patrol_notifications">巡检系统通知</string>
+    <string name="assistant_patrol_notifications_hint">允许后台巡检读取系统通知及其历史。关闭后仍可在聊天中手动查询。</string>
     <string name="assistant_notification_wake">重要通知触发巡检</string>
     <string name="assistant_notification_wake_hint">将 45 秒内的通知合并为一次检查，两次唤醒至少间隔 15 分钟。遵守安静时段和对话冷却。</string>
     <string name="assistant_calendar_wake">日程临近时触发巡检</string>

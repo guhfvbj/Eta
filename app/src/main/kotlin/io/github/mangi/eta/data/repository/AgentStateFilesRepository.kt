@@ -80,11 +80,12 @@ internal class AgentStateFilesStore(
 
     fun reset(file: AgentStateFile, revision: String): AgentStateWriteResult = write(file, revision, default(file))
 
-    fun prompt(includeHeartbeat: Boolean): AssistantStatePrompt = AssistantStatePrompt(
+    fun prompt(includeHeartbeat: Boolean, includeLocalMemory: Boolean = true): AssistantStatePrompt = AssistantStatePrompt(
         soul = soulFragment(read(AgentStateFile.SOUL).content) ?: "".takeIf { includeHeartbeat },
         user = read(AgentStateFile.USER).content.trim().take(4000).takeIf { includeHeartbeat || it.isNotBlank() },
         heartbeat = if (includeHeartbeat) read(AgentStateFile.HEARTBEAT).content.trim().take(6000) else null,
-        memory = if (includeHeartbeat) read(AgentStateFile.MEMORY).content.trim().take(4000) else null,
+        memory = if (includeHeartbeat && includeLocalMemory)
+            read(AgentStateFile.MEMORY).content.trim().take(4000).takeIf(String::isNotBlank) else null,
         independentPersona = includeHeartbeat,
     )
 
@@ -228,7 +229,7 @@ internal object AgentStateFilesRepository {
     fun read(file: AgentStateFile) = store.read(file)
     fun write(file: AgentStateFile, revision: String, content: String) =
         store.write(file, revision, content).also { if (it is AgentStateWriteResult.Success) changes.tryEmit(file) }
-    fun prompt(includeHeartbeat: Boolean) = store.prompt(includeHeartbeat)
+    fun prompt(includeHeartbeat: Boolean, includeLocalMemory: Boolean = true) = store.prompt(includeHeartbeat, includeLocalMemory)
     fun reset(file: AgentStateFile, revision: String) =
         store.reset(file, revision).also { if (it is AgentStateWriteResult.Success) changes.tryEmit(file) }
 

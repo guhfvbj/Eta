@@ -68,6 +68,7 @@ internal class OpenVikingReads(private val parent: OpenVikingCancellation) {
 internal object OpenVikingOpening {
     const val SOUL_URI = "viking://~/memories/soul.md"
     const val IDENTITY_URI = "viking://~/memories/identity.md"
+    const val PERSONAL_ASSISTANT_URI = "viking://~/memories/personal_assistant.md"
     const val SOUL_TOKENS = 4000
     const val IDENTITY_TOKENS = 1000
 
@@ -138,6 +139,7 @@ internal object OpenVikingOpening {
     fun start(
         reads: OpenVikingReads, deadline: Long, actorPeer: String, includeSkills: Boolean, credential: String,
         client: (Long, OpenVikingCancellation) -> OpenVikingHttpClient,
+        personalAssistant: Boolean = false,
     ): Pending {
         val failed = AtomicBoolean()
         fun <T> fetch(default: T, action: (OpenVikingHttpClient) -> T) = reads.submit(deadline) { timeout, cancellation ->
@@ -152,8 +154,9 @@ internal object OpenVikingOpening {
             add("viking://~/memories")
             if (actorPeer.isNotBlank()) add("viking://~/peers/$actorPeer/memories")
         }
-        val profiles = roots.associate { root ->
-            val uri = "$root/profile.md"
+        val profileUris = roots.map { "$it/profile.md" } +
+            listOfNotNull(PERSONAL_ASSISTANT_URI.takeIf { personalAssistant })
+        val profiles = profileUris.associate { uri ->
             uri to fetch("") { OpenVikingTextSafety.redact(it.read(uri, "full").fileText(), credential) }
         }
         val dirs = listOf("preferences", "entities").flatMap { category -> roots.map { "$it/$category" } }
@@ -222,15 +225,25 @@ internal object OpenVikingOpening {
         val memoryBudget = (budget - estimateOpenVikingTokens(skillText) - if (skillText.isEmpty()) 0 else 1).coerceAtLeast(0)
         val user = profiles.firstOrNull()?.body.orEmpty()
         val uniqueProfiles = profiles.mapIndexedNotNull { index, profile ->
-            val body = if (index == 0) profile.body else dedupe(profile.body, user)
+            val body = if (index == 0 || profile.uri == PERSONAL_ASSISTANT_URI) profile.body else dedupe(profile.body, user)
             profile.copy(body = OpenVikingContextProjection.body(body)).takeIf { it.body.isNotBlank() }
         }
         val hasListing = listings.any { it.entries.isNotEmpty() || it.hasMore }
         val profileBudget = if (hasListing) memoryBudget / 2 else memoryBudget
-        fun renderProfiles(allocation: Int) = share(uniqueProfiles, allocation) { profile, share ->
-            val frame = "<user-profile uri=\"${profile.uri}\">\n\n</user-profile>"
-            val body = elideProfile(profile.body, share - estimateOpenVikingTokens(frame))
-            if (body.isEmpty()) "" else frame.replace("\n\n", "\n$body\n")
+        val assistant = uniqueProfiles.firstOrNull { it.uri == PERSONAL_ASSISTANT_URI }
+        val otherProfiles = uniqueProfiles.filterNot { it.uri == PERSONAL_ASSISTANT_URI }
+        fun renderProfile(profile: Profile, allocation: Int): String {
+            val tag = if (profile.uri == PERSONAL_ASSISTANT_URI) "personal-assistant-memory" else "user-profile"
+            val frame = "<$tag uri=\"${profile.uri}\">\n\n</$tag>"
+            val body = elideProfile(profile.body, allocation - estimateOpenVikingTokens(frame))
+            return if (body.isEmpty()) "" else frame.replace("\n\n", "\n$body\n")
+        }
+        fun renderProfiles(allocation: Int): String {
+            val assistantBudget = if (otherProfiles.isEmpty()) allocation else allocation * 2 / 3
+            val dedicated = assistant?.let { renderProfile(it, assistantBudget) }.orEmpty()
+            val profileSpace = allocation - if (dedicated.isBlank()) 0 else estimateOpenVikingTokens(dedicated) + 1
+            val other = share(otherProfiles, profileSpace, ::renderProfile)
+            return listOf(dedicated, other).filter(String::isNotBlank).joinToString("\n")
         }
         val firstProfileText = renderProfiles(profileBudget)
         val remaining = memoryBudget - estimateOpenVikingTokens(firstProfileText) - if (firstProfileText.isEmpty()) 0 else 1

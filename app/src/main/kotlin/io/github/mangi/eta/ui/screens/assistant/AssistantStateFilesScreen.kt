@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -22,6 +23,7 @@ import io.github.mangi.eta.data.repository.AgentStateFilesRepository
 import io.github.mangi.eta.data.repository.AgentStateSnapshot
 import io.github.mangi.eta.data.repository.ProactiveGoalRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
+import io.github.mangi.eta.data.repository.OpenVikingSettingsRepository
 import io.github.mangi.eta.data.repository.ScheduledTaskRepository
 import io.github.mangi.eta.ui.components.ScaffoldPage
 import io.github.mangi.eta.ui.navigation.AppRoute
@@ -33,7 +35,9 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private val stateFiles = listOf(AgentStateFile.HEARTBEAT, AgentStateFile.SOUL, AgentStateFile.USER, AgentStateFile.MEMORY)
+internal fun assistantStateFiles(openVikingEnabled: Boolean): List<AgentStateFile> =
+    listOfNotNull(AgentStateFile.HEARTBEAT, AgentStateFile.SOUL, AgentStateFile.USER,
+        AgentStateFile.MEMORY.takeUnless { openVikingEnabled })
 
 @StringRes
 internal fun stateFileDescription(file: AgentStateFile): Int = when (file) {
@@ -46,10 +50,13 @@ internal fun stateFileDescription(file: AgentStateFile): Int = when (file) {
 @Composable
 internal fun AssistantStateFilesScreen(onNavigate: (AppRoute) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
+    val openViking by remember { OpenVikingSettingsRepository.settingsFlow() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val stateFiles = remember(openViking?.enabled) { assistantStateFiles(openViking?.enabled != false) }
     var files by remember { mutableStateOf<Map<AgentStateFile, AgentStateSnapshot?>>(emptyMap()) }
     var overview by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf(true) }
-    LaunchedEffect(context) {
+    LaunchedEffect(context, stateFiles) {
         AgentStateFilesRepository.updates.onStart { emit(AgentStateFile.HEARTBEAT) }.collectLatest {
             files = assistantIo { stateFiles.associateWith { file -> runCatching { AgentStateFilesRepository.read(file) }.getOrNull() } }
         }

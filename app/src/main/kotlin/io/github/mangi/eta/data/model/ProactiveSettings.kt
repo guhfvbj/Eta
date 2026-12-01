@@ -46,7 +46,9 @@ internal data class ProactiveSettings(
     val highPrecisionWake: Boolean = true,
     val patrolModelMode: PatrolModelMode = PatrolModelMode.DUAL_MODEL,
     val localPrecheckEnabled: Boolean = true,
+    val patrolNotificationsEnabled: Boolean = false,
 ) {
+    val notificationPatrolWakeEnabled get() = patrolNotificationsEnabled && notificationWakeEnabled
     val periodicHeartbeatEnabled get() = enabled && heartbeatEnabled && heartbeatIntervalMinutes > 0
     val effectiveHeartbeatIntervalMinutes get() = if (heartbeatIntervalMinutes > 0)
         heartbeatIntervalMinutes.coerceIn(5, 1440) else 0

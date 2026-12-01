@@ -9,6 +9,7 @@ import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.model.OpenVikingSettings
+import io.github.mangi.eta.data.model.PersonalAssistantSession
 import io.github.mangi.eta.data.model.openVikingHash
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
 import io.github.mangi.eta.data.repository.OpenVikingCredentialState
@@ -32,8 +33,11 @@ internal class OpenVikingRuntimeContext(
     private val stillEnabled: suspend () -> Boolean,
     private val scheduleSync: () -> Unit,
     private val client: (Long, OpenVikingCancellation) -> OpenVikingHttpClient,
+    private val personalAssistant: Boolean = scope == PersonalAssistantSession.CONVERSATION_ID,
 ) : AgentRequestContext, AutoCloseable {
     private val connection = checkNotNull(settings.connectionId())
+    private val scopeKey = openVikingHash(scope)
+    private val legacyScopeKey = OpenVikingSessionScopes.readOnlyKey(scopeKey)
     private val cancellation = OpenVikingCancellationSource()
     private val binding = controller.register(cancellation::cancel)
     private val syncRegistration = OpenVikingSyncScheduler.register(cancellation)
@@ -52,6 +56,7 @@ internal class OpenVikingRuntimeContext(
         val epoch: Int,
         val id: String,
         val deadline: Long,
+        val openingKey: String?,
         val opening: String?,
         val pendingOpening: OpenVikingOpening.Pending?,
         val recall: CompletableFuture<OpenVikingRecallService.Result>?,
@@ -71,7 +76,8 @@ internal class OpenVikingRuntimeContext(
             val epoch = cache.epoch(connection, scope)
             val deadline = openVikingDeadline(settings.foregroundDeadlineMs)
             initial = id?.takeUnless { it == skipRecallMessageId }?.let { startTurn(epoch, it, text, deadline) }
-            if (injectPersona && settings.soulPromptEnabled) systemPrompt(epoch, deadline) else OpenVikingOpening.SystemPrompt()
+            if (injectPersona && !personalAssistant && settings.soulPromptEnabled) systemPrompt(epoch, deadline)
+            else OpenVikingOpening.SystemPrompt()
         }
     }
 
@@ -101,7 +107,7 @@ internal class OpenVikingRuntimeContext(
     }
 
     fun systemPromptAfterCompaction(): OpenVikingOpening.SystemPrompt? = guarded("persona", null) {
-        if (!settings.soulPromptEnabled) return@guarded null
+        if (personalAssistant || !settings.soulPromptEnabled) return@guarded null
         runBlocking {
             if (closed || !stillEnabled()) return@runBlocking null
             systemPrompt(cache.epoch(connection, scope), openVikingDeadline(settings.foregroundDeadlineMs))
@@ -144,7 +150,12 @@ internal class OpenVikingRuntimeContext(
     }
 
     private val includeSkills get() = "ov_read" in toolNames || "ov_search" in toolNames
-    private val openingKey get() = "${settings.actorPeer}:${settings.profileMaxTokens}:$includeSkills:${"ov_list" in toolNames}:${"ov_read" in toolNames}:${"ov_search" in toolNames}"
+    private suspend fun openingKey(epoch: Int): String {
+        val base = "${settings.actorPeer}:${settings.profileMaxTokens}:$includeSkills:${"ov_list" in toolNames}:${"ov_read" in toolNames}:${"ov_search" in toolNames}"
+        if (!personalAssistant) return "$base:false"
+        val extraction = db.openVikingDao().earlierExtractedSequence(connection, scopeKey, legacyScopeKey, epoch)
+        return "$base:true:$scopeKey:$epoch:$extraction"
+    }
 
     private suspend fun startTurn(epoch: Int, id: String, text: String, deadline: Long): PendingTurn? {
         if (cache.frozen(connection, scope, id, epoch) != null) return null
@@ -153,7 +164,7 @@ internal class OpenVikingRuntimeContext(
         val budget = minOf(settings.recallMaxTokens, OpenVikingRecallService.WINDOW_MAX_TOKENS - window.spent)
         val overhead = estimateOpenVikingTokens(OpenVikingRecallService.provenance("ov_read" in toolNames) + "\n") + 4
         val pendingRecall = if (id !in recalls && settings.autoRecall && query.isNotEmpty() && budget - overhead >= 64) {
-            val remote = db.openVikingDao().scopedSession(connection, openVikingHash(scope), epoch)
+            val remote = db.openVikingDao().scopedSession(connection, scopeKey, epoch)
                 ?.takeIf { it.remoteCreated }?.remoteSessionId
             val request = OpenVikingRecallService.request(settings, query, remote).copy(
                 maxTokens = budget - overhead, excludeUris = window.exclusions(),
@@ -163,12 +174,14 @@ internal class OpenVikingRuntimeContext(
             }
         } else null
 
-        val shouldOpen = !window.opened && settings.profileInjection && settings.profileMaxTokens > 0
-        val opening = if (shouldOpen) cache.value(connection, "opening", openingKey) else null
-        val pendingOpening = if (shouldOpen && opening == null) {
-            OpenVikingOpening.start(reads, deadline, settings.actorPeer, includeSkills, credential, client)
+        val key = if (settings.profileInjection && settings.profileMaxTokens > 0 && (personalAssistant || !window.opened)) {
+            openingKey(epoch).takeUnless { personalAssistant && window.assistantOpeningKey == it }
         } else null
-        return PendingTurn(epoch, id, deadline, opening, pendingOpening, pendingRecall)
+        val opening = key?.let { cache.value(connection, "opening", it) }
+        val pendingOpening = if (key != null && opening == null) {
+            OpenVikingOpening.start(reads, deadline, settings.actorPeer, includeSkills, credential, client, personalAssistant)
+        } else null
+        return PendingTurn(epoch, id, deadline, key, opening, pendingOpening, pendingRecall)
     }
 
     private suspend fun freezeTurn(epoch: Int, id: String, query: String): String {
@@ -187,12 +200,13 @@ internal class OpenVikingRuntimeContext(
             }
             val skillTool = if ("ov_read" in toolNames) "ov_read" else if ("ov_search" in toolNames) "ov_search" else ""
             val result = pending.pendingOpening?.collect(settings.profileMaxTokens, listHint, skillTool)
-            if (result?.cacheable == true && !closed && stillEnabled()) {
-                cache.putValue(connection, "opening", openingKey, result.text, TTL)
+            if (result?.cacheable == true && pending.openingKey != null && !closed && stillEnabled()) {
+                cache.putValue(connection, "opening", pending.openingKey, result.text, TTL)
             }
             val window = cache.window(connection, scope, epoch)
             val opening = listOf(
-                if (window.opened) "" else historyHint(epoch),
+                if (!window.opened || personalAssistant && window.assistantOpeningKey == null && pending.openingKey != null)
+                    historyHint(epoch) else "",
                 pending.opening ?: result?.text.orEmpty(),
             ).filter(String::isNotBlank).joinToString("\n\n")
             val recall = recalls.getOrPut(id) {
@@ -204,15 +218,18 @@ internal class OpenVikingRuntimeContext(
             val accepted = recall.takeIf { estimateOpenVikingTokens(it.text) <= budget }
                 ?: OpenVikingRecallService.Result()
             cache.freezeTurn(connection, scope, id, epoch, opening, accepted.text, accepted.uris,
-                openingComplete = pending.opening != null || result?.cacheable == true)
+                openingComplete = pending.opening != null || result?.cacheable == true,
+                assistantOpeningKey = pending.openingKey.takeIf { personalAssistant })
         }
     }
 
     private suspend fun historyHint(epoch: Int): String {
-        if (epoch == 0 || !settings.autoCapture || !toolNames.containsAll(listOf("ov_grep", "ov_read"))) return ""
-        val sessions = db.openVikingDao().sessions(connection).filter {
-            it.localScopeKey == openVikingHash(scope) && it.contextEpoch < epoch && it.remoteCreated && it.ackedSeq > 0
-        }.sortedByDescending { it.contextEpoch }.take(5)
+        if (!settings.autoCapture || !toolNames.containsAll(listOf("ov_grep", "ov_read"))) return ""
+        val dao = db.openVikingDao()
+        val legacyCurrent = dao.scopedSession(connection, scopeKey, epoch)
+            ?.takeIf { OpenVikingSessionScopes.needsRotation(it) && it.remoteCreated && it.ackedSeq > 0 }
+        val sessions = (listOfNotNull(legacyCurrent) + dao.earlierSessions(connection, scopeKey, epoch - 1) +
+            dao.earlierSessions(connection, legacyScopeKey, epoch)).sortedByDescending { it.contextEpoch }.take(5)
         if (sessions.isEmpty()) return ""
         return buildString {
             appendLine("Earlier turns in this conversation are available in these OpenViking sessions:")
@@ -241,6 +258,7 @@ internal class OpenVikingRuntimeContext(
 
         fun create(context: Context, scope: String, controller: AgentRunController, roleplay: Boolean, memoryEnabled: Boolean,
             skipRecallMessageId: String? = null,
+            personalAssistant: Boolean = scope == PersonalAssistantSession.CONVERSATION_ID,
         ): OpenVikingRuntimeContext? {
             if (roleplay || !memoryEnabled) return null
             return guarded("setup", null) { runBlocking {
@@ -260,6 +278,7 @@ internal class OpenVikingRuntimeContext(
                     },
                     scheduleSync = { OpenVikingSyncScheduler.request(app) },
                     client = { timeout, source -> OpenVikingHttpClient(settings.baseUrl, credential, settings.actorPeer, timeout, source, maxResponseBytes = 2 * 1024 * 1024) },
+                    personalAssistant = personalAssistant,
                 )
             } }
         }

@@ -27,7 +27,7 @@ import io.github.mangi.eta.agent.proactive.ProactiveRunner
 import io.github.mangi.eta.data.model.ProactiveGoalStatus
 import io.github.mangi.eta.data.model.ProactivityLevel
 import io.github.mangi.eta.data.model.ScheduledTaskSessionMode
-import io.github.mangi.eta.data.repository.AgentStateFile
+import io.github.mangi.eta.data.repository.OpenVikingSettingsRepository
 import io.github.mangi.eta.data.repository.AssistantScheduleRepository
 import io.github.mangi.eta.data.repository.ProactiveGoalRepository
 import io.github.mangi.eta.data.repository.ScheduledTaskRepository
@@ -53,6 +53,8 @@ internal fun PersonalAssistantHubScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings = assistantSettings()
+    val openViking by remember { OpenVikingSettingsRepository.settingsFlow() }
+        .collectAsStateWithLifecycle(initialValue = null)
     val update = rememberAssistantSettingsUpdate()
     var healthRefresh by remember { mutableStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -79,11 +81,13 @@ internal fun PersonalAssistantHubScreen(
     val heartbeatInterval = settings.effectiveHeartbeatIntervalMinutes
     val intervals = (heartbeatPresets + heartbeatInterval).distinct().sorted()
     val settingsState = settings.enabled
+    val needsNotificationListener = settings.patrolNotificationsEnabled
     var confirmClear by remember { mutableStateOf(false) }
 
     ScaffoldPage(title = stringResource(R.string.route_personal_assistant_hub), onBack = onBack) {
-        if (!health.exactAlarmsAllowed || !health.notificationsAllowed || !health.notificationListenerGranted ||
-            !health.notificationListenerConnected || !scheduledHealth.ignoringBatteryOptimizations) {
+        if (!health.exactAlarmsAllowed || !health.notificationsAllowed ||
+            (needsNotificationListener && (!health.notificationListenerGranted || !health.notificationListenerConnected)) ||
+            !scheduledHealth.ignoringBatteryOptimizations) {
             item(key = "health") {
                 SmallTitle(stringResource(R.string.assistant_health_title))
                 AssistantCard {
@@ -101,10 +105,10 @@ internal fun PersonalAssistantHubScreen(
                         summary = stringResource(R.string.scheduled_health_notification_summary),
                         onClick = { openSettings(ScheduledTaskHealthChecker.notificationSettingsIntent(context)) },
                     )
-                    if (!health.notificationListenerGranted) ArrowPreference(
+                    if (needsNotificationListener && !health.notificationListenerGranted) ArrowPreference(
                         title = stringResource(R.string.assistant_health_listener_access),
                         onClick = { openSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
-                    ) else if (!health.notificationListenerConnected) ArrowPreference(
+                    ) else if (needsNotificationListener && !health.notificationListenerConnected) ArrowPreference(
                         title = stringResource(R.string.assistant_health_listener_reconnect),
                         onClick = { AgentNotificationHistoryService.requestRebindIfNeeded(context, manual = true) },
                     )
@@ -152,9 +156,15 @@ internal fun PersonalAssistantHubScreen(
                     summary = stringResource(R.string.assistant_local_precheck_hint),
                     checked = settings.localPrecheckEnabled, enabled = settingsState && settings.periodicHeartbeatEnabled,
                     onCheckedChange = { enabled -> update { it.copy(localPrecheckEnabled = enabled) } })
+                SwitchPreference(title = stringResource(R.string.assistant_patrol_notifications),
+                    summary = stringResource(R.string.assistant_patrol_notifications_hint),
+                    checked = settings.patrolNotificationsEnabled, enabled = settingsState,
+                    onCheckedChange = { enabled -> update { it.copy(patrolNotificationsEnabled = enabled) } })
                 SwitchPreference(title = stringResource(R.string.assistant_notification_wake),
                     summary = stringResource(R.string.assistant_notification_wake_hint),
-                    checked = settings.notificationWakeEnabled, enabled = settingsState && settings.heartbeatEnabled,
+                    modifier = Modifier.padding(start = 12.dp),
+                    checked = settings.notificationPatrolWakeEnabled,
+                    enabled = settingsState && settings.heartbeatEnabled && settings.patrolNotificationsEnabled,
                     onCheckedChange = { enabled -> update { it.copy(notificationWakeEnabled = enabled) } })
                 SwitchPreference(title = stringResource(R.string.assistant_calendar_wake),
                     summary = stringResource(R.string.assistant_calendar_wake_hint),
@@ -236,7 +246,7 @@ internal fun PersonalAssistantHubScreen(
             SmallTitle(stringResource(R.string.assistant_section_configuration))
             AssistantCard {
                 ArrowPreference(title = stringResource(R.string.route_assistant_state_files),
-                    summary = stringResource(R.string.assistant_files_count, AgentStateFile.entries.size),
+                    summary = stringResource(R.string.assistant_files_count, assistantStateFiles(openViking?.enabled != false).size),
                     onClick = { onNavigate(AppRoute.AssistantStateFiles) })
                 ArrowPreference(title = stringResource(R.string.route_proactive_goals),
                     summary = stringResource(R.string.assistant_goal_count, goals.count { it.enabled && ProactiveGoalStatus.schedules(it.status) }),

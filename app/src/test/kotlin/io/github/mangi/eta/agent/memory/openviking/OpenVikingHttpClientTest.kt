@@ -7,6 +7,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -37,6 +39,57 @@ class OpenVikingHttpClientTest {
     private fun client(timeout: Long = 1000, cap: Int = 512 * 1024, cancellation: OpenVikingCancellation? = null) =
         OpenVikingHttpClient(base, "fixture-key", timeoutMs = timeout, cancellation = cancellation,
             maxResponseBytes = cap, mutationTimeoutMs = timeout, allowLoopbackHttpForTests = true)
+
+    @Test fun sessionPolicyFallbackKeepsTheAssistantWhitelistAndOmitsTheRegularOneOnOldServers() {
+        val bodies = CopyOnWriteArrayList<JsonObject>()
+        handler.set { exchange ->
+            val body = Json.parseToJsonElement(exchange.requestBody.bufferedReader().readText()).jsonObject
+            bodies += body
+            if (bodies.size % 2 == 1) reply(exchange, 400, """{"error":{"message":"Unsupported policy"}}""")
+            else reply(exchange, 200, """{"status":"ok","result":{}}""")
+        }
+        client().createSession(CreateSessionRequest("eta-assistant", memoryPolicy =
+            SessionMemoryPolicy(memoryTypes = SessionMemoryPolicy.assistantTypes)))
+        client().createSession(CreateSessionRequest("eta-chat", memoryPolicy =
+            SessionMemoryPolicy(memoryTypes = SessionMemoryPolicy.regularTypes)))
+        fun policy(index: Int) = bodies[index].getValue("memory_policy").jsonObject
+        fun types(index: Int) = policy(index).getValue("memory_types").jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(4, bodies.size)
+        assertEquals(SessionMemoryPolicy.assistantTypes, types(0))
+        assertEquals(listOf("events", "entities", "preferences"), types(1))
+        assertFalse(types(1).any { it in setOf("soul", "identity") })
+        assertFalse("personal_assistant" in types(2))
+        assertFalse(policy(3).containsKey("memory_types"))
+        bodies.forEach { body ->
+            val workingMemory = body.getValue("memory_policy").jsonObject.getValue("working_memory").jsonObject
+            assertEquals("false", workingMemory.getValue("enabled").jsonPrimitive.content)
+        }
+        assertEquals(bodies[0]["session_id"], bodies[1]["session_id"])
+        assertEquals(bodies[2]["session_id"], bodies[3]["session_id"])
+    }
+
+    @Test fun rejectedAssistantFallbackNeverRetriesWithUnrestrictedExtraction() {
+        handler.set { exchange -> reply(exchange, 422, "{}") }
+        assertEquals(422, failure { client().createSession(CreateSessionRequest("eta-assistant",
+            memoryPolicy = SessionMemoryPolicy(memoryTypes = SessionMemoryPolicy.assistantTypes))) }.httpStatus)
+        assertEquals(listOf("/api/v1/sessions", "/api/v1/sessions"), seen)
+    }
+
+    @Test fun regularPolicyKeepsItsWhitelistWhenAServerNamesADisabledSchema() {
+        val policies = CopyOnWriteArrayList<JsonObject>()
+        handler.set { exchange ->
+            policies += Json.parseToJsonElement(exchange.requestBody.bufferedReader().readText())
+                .jsonObject.getValue("memory_policy").jsonObject
+            if (policies.size == 1) reply(exchange, 400,
+                """{"error":{"message":"Unknown memory_policy.memory_types: soul, trajectories"}}""")
+            else reply(exchange, 200, """{"status":"ok","result":{}}""")
+        }
+        client().createSession(CreateSessionRequest("eta-chat",
+            memoryPolicy = SessionMemoryPolicy(memoryTypes = SessionMemoryPolicy.regularTypes)))
+        val fallback = policies[1].getValue("memory_types").jsonArray.map { it.jsonPrimitive.content }
+        assertFalse(fallback.any { it in setOf("personal_assistant", "soul", "trajectories", "experiences") })
+        assertTrue(fallback.containsAll(listOf("events", "profile", "identity")))
+    }
 
     @Test fun contextModeHasNoListOnlyFieldsAndUsesAuthenticatedActor() {
         var body = ""

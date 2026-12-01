@@ -675,6 +675,20 @@ class AgentLocalToolsPermissionTest {
         }
     }
 
+    @Test
+    fun unattendedExecutorRejectsDirectNotificationReadsWhenDisabled() {
+        tools(unattendedPatrol = true).use { executor ->
+            for (name in listOf("recent_notifications", "search_notification_history")) {
+                val result = executor.execute(AgentModelClient.ToolCall("notification-test", name, "{}"))
+                assertEquals("PATROL_NOTIFICATIONS_DISABLED", JSONObject(result.content).getString("code"))
+            }
+        }
+        tools().use { executor ->
+            val result = executor.execute(AgentModelClient.ToolCall("notification-test", "search_notification_history", "{}"))
+            assertFalse(JSONObject(result.content).optString("code") == "PATROL_NOTIFICATIONS_DISABLED")
+        }
+    }
+
     private fun tools(
         terminalEnabled: () -> Boolean = { false },
         browserEnabled: () -> Boolean = { false },

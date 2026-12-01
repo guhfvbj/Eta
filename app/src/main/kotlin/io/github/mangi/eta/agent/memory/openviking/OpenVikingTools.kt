@@ -16,7 +16,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Independent of runtime recall. Every call rechecks the saved switches before any network I/O. */
-internal class OpenVikingTools(private val context: Context, private val allowed: () -> Boolean = { true }) : AutoCloseable {
+internal class OpenVikingTools(
+    private val context: Context,
+    private val personalAssistant: Boolean = false,
+    private val allowed: () -> Boolean = { true },
+) : AutoCloseable {
     private val cancellation = OpenVikingCancellationSource()
     private val syncRegistration = OpenVikingSyncScheduler.register(cancellation)
     @Volatile private var closed = false
@@ -140,6 +144,8 @@ internal class OpenVikingTools(private val context: Context, private val allowed
                 }
                 "ov_memory_forget" -> {
                     val uri = OpenVikingUriPolicy.validate(required("uri", 2048))
+                    if (personalAssistant && uri.substringAfterLast('/').lowercase() in setOf("soul.md", "identity.md"))
+                        return@runBlocking error("OPENVIKING_ASSISTANT_PERSONA_PROTECTED")
                     // Anchor discovery to this key's own memory alias, then prove ownership from
                     // the authenticated listing. No caller-controlled cross-user parent traversal.
                     var directory = if (uri.contains("/peers/${s.actorPeer}/memories/"))
@@ -168,7 +174,8 @@ internal class OpenVikingTools(private val context: Context, private val allowed
                     val connection = checkNotNull(s.connectionId())
                     val id = call.id.ifBlank { UUID.randomUUID().toString() }
                     val outbox = OpenVikingOutboxRepository(EtaDatabase.get(context), secrets)
-                    outbox.enqueue(connection, "eta-explicit-stores", "explicit:$id", 1,
+                    val scope = if (personalAssistant) OpenVikingSessionScopes.ASSISTANT_EXPLICIT else OpenVikingSessionScopes.EXPLICIT
+                    outbox.enqueue(connection, scope, "explicit:$id", 1,
                         AddMessageRequest("user", clean, peerId = s.actorPeer, turnId = "explicit:$id", messageKind = "user_query"),
                         estimateOpenVikingTokens(clean), OpenVikingPriority.EXPLICIT)
                     // Once enqueue succeeds, scheduling/transport failure must not look like a

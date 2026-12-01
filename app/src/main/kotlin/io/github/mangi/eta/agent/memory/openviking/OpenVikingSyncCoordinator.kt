@@ -58,6 +58,7 @@ internal class OpenVikingSyncCoordinator(
         settings: OpenVikingSettings, connection: String, owner: String,
         api: OpenVikingSyncApi, force: Boolean, pollOnly: Boolean,
     ): OpenVikingSyncOutcome {
+        outbox.rotateLegacySessions(connection)
         outbox.recoverSending(connection)
         if (outbox.dao.syncState(connection)?.pausedReason != null) return OpenVikingSyncOutcome.PAUSED
         val active = outbox.dao.activeOperations(connection)
@@ -84,7 +85,7 @@ internal class OpenVikingSyncCoordinator(
             if (op.kind == "COMMIT") extracting += op.sessionId
         }
         var changed = false
-        val sessions = outbox.dao.sessions(connection)
+        val sessions = outbox.dao.sessions(connection).filterNot(OpenVikingSessionScopes::isReadOnly)
         for (initial in sessions) {
             currentCoroutineContext().ensureActive()
             val session = checkNotNull(outbox.dao.session(initial.id))

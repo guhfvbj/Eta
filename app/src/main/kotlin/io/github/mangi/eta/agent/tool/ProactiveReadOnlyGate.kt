@@ -18,6 +18,13 @@ internal object ProactiveReadOnlyGate {
             origin == ProactiveTurnOrigin.GOAL_CHECK
 
     private val directDeviceActions = setOf("set_alarm", "set_timer", "set_volume", "media_control")
+    private val notificationTools = setOf("recent_notifications", "search_notification_history")
+    const val NOTIFICATIONS_DISABLED = "PATROL_NOTIFICATIONS_DISABLED"
+
+    fun blocksNotificationTool(name: String, unattendedPatrol: Boolean, patrolNotificationsEnabled: Boolean): Boolean =
+        unattendedPatrol && !patrolNotificationsEnabled && name in notificationTools
+
+    fun isNotificationTool(name: String): Boolean = name in notificationTools
 
     fun blocksLocalTool(name: String): Boolean =
         AgentToolRequirements.requiresGuiControl(name) || name in directDeviceActions ||

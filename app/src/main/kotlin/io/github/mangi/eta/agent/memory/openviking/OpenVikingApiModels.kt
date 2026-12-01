@@ -71,13 +71,28 @@ internal data class WriteContentRequest(
 )
 
 @Serializable
+internal data class SessionMemoryTargetPolicy(val enabled: Boolean)
+
+@Serializable
+internal data class SessionMemoryPolicy(
+    @SerialName("working_memory") val workingMemory: SessionMemoryTargetPolicy = SessionMemoryTargetPolicy(false),
+    @SerialName("memory_types") val memoryTypes: List<String>? = null,
+) {
+    companion object {
+        const val ASSISTANT_TYPE = "personal_assistant"
+        val assistantFallback = listOf("events", "entities", "preferences")
+        val assistantTypes = listOf(ASSISTANT_TYPE) + assistantFallback
+        val regularTypes = assistantFallback + listOf("profile", "soul", "identity", "cases", "experiences", "trajectories")
+    }
+}
+
+@Serializable
 internal data class CreateSessionRequest(
     @SerialName("session_id") val sessionId: String,
     @SerialName("auto_commit_policy") val autoCommitPolicy: Map<String, Int> = mapOf(
         "pending_token_threshold" to 0, "message_count_threshold" to 0, "idle_timeout_seconds" to 0,
     ),
-    @SerialName("memory_policy") val memoryPolicy: Map<String, Map<String, Boolean>> =
-        mapOf("working_memory" to mapOf("enabled" to false)),
+    @SerialName("memory_policy") val memoryPolicy: SessionMemoryPolicy = SessionMemoryPolicy(),
 )
 
 @Serializable

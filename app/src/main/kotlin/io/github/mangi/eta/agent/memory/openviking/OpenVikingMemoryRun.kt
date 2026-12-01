@@ -7,6 +7,7 @@ import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
+import io.github.mangi.eta.data.model.PersonalAssistantSession
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -91,6 +92,7 @@ internal class OpenVikingMemoryRun private constructor(
             val runtime = OpenVikingRuntimeContext.create(
                 context, scope, runController, roleplay = false, memoryEnabled = memoryEnabled,
                 skipRecallMessageId = inputId.takeIf { initialInputIsJobNotice || proactive },
+                personalAssistant = independentPersona || scope == PersonalAssistantSession.CONVERSATION_ID,
             ) ?: return null
             val humanInput = request.operation == AgentRuntimeWire.OP_CHAT && !initialInputIsJobNotice && !proactive
             val screenOrImages = request.assistantScreenContext.isNotBlank() || request.images.isNotEmpty()
