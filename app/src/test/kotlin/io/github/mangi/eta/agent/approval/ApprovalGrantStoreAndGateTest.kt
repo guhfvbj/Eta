@@ -5,9 +5,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import io.github.mangi.eta.agent.runtime.AgentRunController
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -120,6 +122,41 @@ class ApprovalGrantStoreAndGateTest {
             release.countDown()
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun turningOffApprovalWithdrawsQueuedRequestsAndKeepsSoulConfirmation() = runBlocking {
+        val withdrawn = CompletableDeferred<String>()
+        val gate = ToolApprovalGate(ApprovalGrantStore(temporary.newFolder()), timeoutMs = 5_000,
+            onWithdrawn = { withdrawn.complete(it.runId) })
+        val outgoing = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.evaluate("outbound", "chat", "send_sms", outbound, AgentRunController())
+        }
+        var surfaced = false
+        val handoff = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.evaluate("handoff", "chat", "browser_use", outbound.copy(requiresHumanHandoff = true),
+                AgentRunController(), onHandoff = { surfaced = true })
+        }
+        val mandatory = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.evaluate("soul", "chat", "assistant_state_write",
+                ToolRiskAssessment(ToolRiskClass.DESTRUCTIVE, target = "SOUL.md", rememberable = false),
+                AgentRunController(), requiredWhenDisabled = true)
+        }
+        assertEquals(2, gate.queuedCount.value)
+        gate.updateOptionalApprovals(false)
+
+        assertFalse(gate.optionalApprovalsEnabled)
+        assertEquals("outbound", withTimeout(2_000) { withdrawn.await() })
+        assertEquals(ApprovalDecision.DENY, outgoing.await())
+        assertEquals(ApprovalDecision.HANDOFF_CANCELLED, handoff.await())
+        assertFalse(surfaced)
+        assertEquals(0, gate.queuedCount.value)
+        val soul = checkNotNull(gate.pending.value)
+        assertEquals("soul", soul.runId)
+        assertEquals(ApprovalDecision.DENY, gate.evaluate("late", "chat", "send_sms", outbound, AgentRunController()))
+        assertTrue(gate.resolve(soul.id, ApprovalDecision.ALLOW_ONCE))
+        assertEquals(ApprovalDecision.ALLOW_ONCE, mandatory.await())
+        assertNull(gate.pending.value)
     }
 
     @Test

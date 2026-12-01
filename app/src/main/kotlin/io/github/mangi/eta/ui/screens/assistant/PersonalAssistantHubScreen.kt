@@ -61,7 +61,10 @@ internal fun PersonalAssistantHubScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(context, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) healthRefresh++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                healthRefresh++
+                AgentNotificationHistoryService.requestRebindIfNeeded(context)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -110,7 +113,7 @@ internal fun PersonalAssistantHubScreen(
                         onClick = { openSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
                     ) else if (!health.notificationListenerConnected) ArrowPreference(
                         title = stringResource(R.string.assistant_health_listener_reconnect),
-                        onClick = { AgentNotificationHistoryService.requestRebindIfNeeded(context) },
+                        onClick = { AgentNotificationHistoryService.requestRebindIfNeeded(context, manual = true) },
                     )
                     if (!scheduledHealth.ignoringBatteryOptimizations) ArrowPreference(
                         title = stringResource(R.string.scheduled_health_battery_title),
@@ -148,12 +151,38 @@ internal fun PersonalAssistantHubScreen(
                 SwitchPreference(title = stringResource(R.string.assistant_heartbeat_skip_busy),
                     checked = settings.heartbeatSkipWhenBusy, enabled = settings.periodicHeartbeatEnabled,
                     onCheckedChange = { enabled -> update { it.copy(heartbeatSkipWhenBusy = enabled) } })
+                SwitchPreference(title = stringResource(R.string.assistant_high_precision_wake),
+                    summary = stringResource(R.string.assistant_high_precision_wake_hint),
+                    checked = settings.highPrecisionWake, enabled = settingsState,
+                    onCheckedChange = { enabled -> update { it.copy(highPrecisionWake = enabled) } })
+                SwitchPreference(title = stringResource(R.string.assistant_notification_wake),
+                    summary = stringResource(R.string.assistant_notification_wake_hint),
+                    checked = settings.notificationWakeEnabled, enabled = settingsState && settings.heartbeatEnabled,
+                    onCheckedChange = { enabled -> update { it.copy(notificationWakeEnabled = enabled) } })
+                SwitchPreference(title = stringResource(R.string.assistant_calendar_wake),
+                    summary = stringResource(R.string.assistant_calendar_wake_hint),
+                    checked = settings.calendarWakeEnabled, enabled = settingsState && settings.heartbeatEnabled,
+                    onCheckedChange = { enabled -> update { it.copy(calendarWakeEnabled = enabled) } })
                 SwitchPreference(title = stringResource(R.string.assistant_background_inspection),
                     summary = stringResource(R.string.assistant_background_inspection_hint),
                     checked = settings.backgroundLocalInspection, enabled = settingsState,
                     onCheckedChange = { enabled -> update { it.copy(backgroundLocalInspection = enabled) } })
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    health.wakeAlarmMode?.let { mode ->
+                        val label = when (mode) {
+                            "alarm_clock" -> R.string.assistant_wake_mode_alarm_clock
+                            "exact" -> R.string.assistant_wake_mode_exact
+                            else -> R.string.assistant_wake_mode_inexact
+                        }
+                        AssistantMetadata(stringResource(R.string.assistant_wake_mode_status, stringResource(label)))
+                    }
+                    health.notificationListenerConnectedAt?.let {
+                        AssistantMetadata(stringResource(R.string.assistant_listener_last_connected, assistantDateTime(it)))
+                    }
+                    health.notificationListenerRebindAt?.let {
+                        AssistantMetadata(stringResource(R.string.assistant_listener_last_rebind, assistantDateTime(it)))
+                    }
                     AssistantMetadata(stringResource(R.string.assistant_heartbeat_next,
                         health.nextHeartbeatAt?.let(::assistantDateTime) ?: noSchedule))
                     AssistantMetadata(stringResource(R.string.assistant_heartbeat_last,
@@ -220,7 +249,8 @@ internal fun PersonalAssistantHubScreen(
                         tasks.count { it.enabled && it.sessionMode == ScheduledTaskSessionMode.PERSONAL_ASSISTANT }),
                     onClick = { onNavigate(AppRoute.ProactiveRoutinesAndFeed) })
                 ArrowPreference(title = stringResource(R.string.route_approval_gate_settings),
-                    summary = stringResource(R.string.assistant_grant_count, approvalGrantCount),
+                    summary = if (settings.approvalGateEnabled) stringResource(R.string.assistant_grant_count, approvalGrantCount)
+                    else stringResource(R.string.assistant_approval_disabled),
                     onClick = { onNavigate(AppRoute.ApprovalGateSettings) })
                 ArrowPreference(title = stringResource(R.string.route_proactive_model_routing),
                     summary = stringResource(R.string.assistant_heartbeat_model_summary, cheapModel),

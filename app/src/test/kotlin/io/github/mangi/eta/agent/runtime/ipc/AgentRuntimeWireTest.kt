@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.runtime.ipc
 
+import io.github.mangi.eta.agent.proactive.ProactiveReviewStage
 import io.github.mangi.eta.agent.approval.ApprovalDecision
 import io.github.mangi.eta.agent.approval.ApprovalRequest
 import io.github.mangi.eta.agent.approval.ToolRiskAssessment
@@ -40,6 +41,25 @@ import io.github.mangi.eta.agent.runtime.archive.replayProjection
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34, 36])
 class AgentRuntimeWireTest {
+    @Test
+    fun reviewStageRetainsTheUnattendedOriginAcrossBinder() {
+        val config = AgentModelClient.ModelConfig(baseUrl = "https://example.invalid", apiKey = "test",
+            model = "main", systemPrompt = "", terminalTools = false, deviceSensitiveActionTools = false)
+        val request = AgentRuntimeWire.RunRequest("review", "Internal candidate", config, emptyList(),
+            proactiveOrigin = ProactiveTurnOrigin.HEARTBEAT, proactiveSourceId = "heartbeat",
+            proactiveStage = ProactiveReviewStage.REVIEW)
+        val bundle = AgentRuntimeWire.toBundle(request, emptyList())
+        val received = AgentRuntimeImageTransfer.materialize(AgentRuntimeWire.incomingRunRequestFromBundle(bundle))
+        assertEquals(ProactiveReviewStage.REVIEW, received.proactiveStage)
+        assertEquals(ProactiveTurnOrigin.HEARTBEAT, received.proactiveOrigin)
+        assertEquals("heartbeat", received.proactiveSourceId)
+        assertFalse(received.config.terminalTools)
+        assertFalse(received.config.deviceSensitiveActionTools)
+        val legacy = bundle.apply { remove("proactive_stage") }
+        assertEquals(ProactiveReviewStage.DIRECT, AgentRuntimeImageTransfer.materialize(
+            AgentRuntimeWire.incomingRunRequestFromBundle(legacy)).proactiveStage)
+    }
+
     @Test
     fun approvalAndProactiveMetadataRoundTripAcrossBinder() {
         val request = ApprovalRequest("approval", "run", "chat", "terminal", "删除文件",

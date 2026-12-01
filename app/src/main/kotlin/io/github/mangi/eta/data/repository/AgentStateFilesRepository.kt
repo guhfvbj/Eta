@@ -270,6 +270,20 @@ internal object AgentStateFilesRepository {
             appendLine(context.getString(R.string.assistant_schedule_health, state(health.exactAlarmsAllowed),
                 state(health.notificationsAllowed), state(health.notificationListenerGranted),
                 state(health.notificationListenerConnected), state(health.ignoringBatteryOptimizations)))
+            health.wakeAlarmMode?.let { mode ->
+                val name = when (mode) {
+                    "alarm_clock" -> R.string.assistant_wake_mode_alarm_clock
+                    "exact" -> R.string.assistant_wake_mode_exact
+                    else -> R.string.assistant_wake_mode_inexact
+                }
+                appendLine(context.getString(R.string.assistant_wake_mode_status, context.getString(name)))
+            }
+            health.notificationListenerConnectedAt?.let {
+                appendLine(context.getString(R.string.assistant_listener_last_connected, display(it)))
+            }
+            health.notificationListenerRebindAt?.let {
+                appendLine(context.getString(R.string.assistant_listener_last_rebind, display(it)))
+            }
             appendLine(context.getString(R.string.assistant_schedule_next_checks,
                 display(health.nextFeedAt), display(health.nextGoalCheckAt)))
             if (!settings.enabled) appendLine(context.getString(R.string.assistant_disabled))

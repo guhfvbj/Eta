@@ -1,6 +1,8 @@
 package io.github.mangi.eta.agent.approval
 
+import io.github.mangi.eta.agent.model.AgentPromptBuilder
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
+import io.github.mangi.eta.agent.tool.ProactiveReadOnlyGate
 import io.github.mangi.eta.agent.runtime.requiresToolApproval
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -14,6 +16,55 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ToolRiskClassifierTest {
+    @Test
+    fun disabledGateSkipsOrdinaryRiskAndHandoffButKeepsSoulProtection() {
+        val assessments = listOf(
+            ToolRiskAssessment(ToolRiskClass.OUTBOUND),
+            ToolRiskAssessment(ToolRiskClass.DESTRUCTIVE),
+            ToolRiskAssessment(ToolRiskClass.MONEY),
+            ToolRiskClassifier.classify("present_to_user", JSONObject().put("reason", "请完成登录和验证码")),
+        )
+        assertTrue(assessments.last().requiresHumanHandoff)
+        assessments.forEach {
+            assertFalse(requiresToolApproval(gateEnabled = false, requiresOnce = false, assessment = it))
+            assertTrue(requiresToolApproval(gateEnabled = true, requiresOnce = false, assessment = it))
+        }
+        val soul = ToolRiskClassifier.classify("assistant_state_write", JSONObject().put("file", "SOUL.md"))
+        assertTrue(requiresToolApproval(gateEnabled = false, requiresOnce = true, assessment = soul))
+    }
+
+    @Test
+    fun unattendedChecksBlockUnverifiedCallsWhenApprovalIsUnavailable() {
+        val approvalEnabled = false
+        fun blocked(tool: String, args: String = "{}") =
+            ProactiveReadOnlyGate.blocksToolCall(tool, args, verifiedReadsOnly = !approvalEnabled)
+
+        for (tool in listOf("terminal", "write_file", "tap_element", "set_alarm", "mcp_server_action_1234", "mcp__server__tool")) {
+            assertTrue(tool, blocked(tool))
+        }
+        assertTrue(blocked("browser_use", """{"action":"click"}"""))
+        assertTrue(blocked("browser_use", """{"action":"type"}"""))
+        assertTrue(blocked("browser_use", """{"action":"navigate","url":"tel:123"}"""))
+        assertTrue(blocked("browser_use", "{bad"))
+        assertFalse(blocked("browser_use", """{"action":"navigate","url":"https://example.invalid"}"""))
+        assertFalse(blocked("browser_use", """{"action":"get_text"}"""))
+        assertFalse(blocked("read_file"))
+        assertFalse(ProactiveReadOnlyGate.blocksToolCall("mcp_server_action_1234", "{}", verifiedReadsOnly = false))
+    }
+
+    @Test
+    fun disabledGatePromptRetainsOnlyCredentialSafety() {
+        val disabled = AgentPromptBuilder.approvalContext(gateEnabled = false)
+        assertEquals(AgentPromptBuilder.credentialHandoffPolicy, disabled)
+        assertTrue("present_to_user" in disabled && "验证码" in disabled)
+        for (notice in listOf("审批", "APPROVAL_DENIED", "APPROVAL_TIMEOUT", "HANDOFF_CANCELLED", "HANDOFF_COMPLETED")) {
+            assertFalse(notice, notice in disabled)
+        }
+        val enabled = AgentPromptBuilder.approvalContext(gateEnabled = true)
+        assertTrue(AgentPromptBuilder.approvalGatePolicy in enabled)
+        assertTrue(disabled in enabled)
+    }
+
     @Test
     fun shellHonorsQuotingWrappersAndTemporaryPaths() {
         val safe = listOf(

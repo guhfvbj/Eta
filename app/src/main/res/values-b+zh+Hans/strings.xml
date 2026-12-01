@@ -2105,7 +2105,7 @@
     <string name="assistant_models_heartbeat">心跳与目标巡检</string>
     <string name="assistant_models_feed">每日动态流简报</string>
     <string name="assistant_models_routine">例程默认模型</string>
-    <string name="assistant_models_heartbeat_hint">建议使用快速、低成本的模型定期巡检。</string>
+    <string name="assistant_models_heartbeat_hint">快速模型先静默初筛。巡检模型或思考深度与主对话不同时，只有值得关注的发现才交由个人助理主模型核实与撰写。</string>
     <string name="assistant_models_feed_hint">建议使用擅长摘要的低成本模型。</string>
     <string name="assistant_models_routine_hint">单个定时例程仍可单独覆盖此模型。</string>
     <string name="assistant_models_model">模型</string>
@@ -2113,6 +2113,8 @@
     <string name="assistant_models_reasoning">思考强度</string>
     <string name="assistant_models_follow_reasoning">跟随模型默认设置</string>
     <string name="assistant_approval_enabled">敏感工具需要审批</string>
+    <string name="assistant_approval_disabled">已关闭</string>
+    <string name="assistant_approval_disabled_hint">工具审批和接管弹窗已关闭。修改 SOUL.md 仍需确认。</string>
     <string name="assistant_approval_scope">审批范围</string>
     <string name="assistant_approval_all">全部对话</string>
     <string name="assistant_approval_proactive">仅主动任务与个人助理</string>
@@ -2201,4 +2203,19 @@
     <string name="scheduled_editor_session_mode">结果去向</string>
     <string name="scheduled_session_option_isolated">每次新开独立对话</string>
     <string name="scheduled_session_option_dedicated">复用固定专属对话</string>
+
+    <string name="route_skills">Skills</string>
+    <string name="speech_api_key">API Key</string>
+    <string name="assistant_high_precision_wake">高精度唤醒</string>
+    <string name="assistant_high_precision_wake_hint">使用 Android 闹钟排程减少系统对齐延迟，状态栏可能显示闹钟图标。关闭后在权限允许时使用普通精确唤醒。</string>
+    <string name="assistant_notification_wake">重要通知触发巡检</string>
+    <string name="assistant_notification_wake_hint">将 45 秒内的通知合并为一次检查，两次唤醒至少间隔 15 分钟。遵守安静时段和对话冷却。</string>
+    <string name="assistant_calendar_wake">日程临近时触发巡检</string>
+    <string name="assistant_calendar_wake_hint">授予日历权限后，若常规巡检会晚于日程提前 30 分钟的时间点，将安排一次提前检查。</string>
+    <string name="assistant_wake_mode_status">已登记的唤醒方式：%1$s</string>
+    <string name="assistant_wake_mode_alarm_clock">Android 闹钟</string>
+    <string name="assistant_wake_mode_exact">精确空闲唤醒</string>
+    <string name="assistant_wake_mode_inexact">弹性唤醒</string>
+    <string name="assistant_listener_last_connected">通知监听上次连接：%1$s</string>
+    <string name="assistant_listener_last_rebind">上次请求重连通知监听：%1$s</string>
 </resources>

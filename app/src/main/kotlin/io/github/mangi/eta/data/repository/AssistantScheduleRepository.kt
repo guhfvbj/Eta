@@ -26,6 +26,9 @@ internal data class AssistantScheduleHealth(
     val notificationListenerGranted: Boolean,
     val notificationListenerConnected: Boolean,
     val ignoringBatteryOptimizations: Boolean,
+    val wakeAlarmMode: String? = null,
+    val notificationListenerConnectedAt: Long? = null,
+    val notificationListenerRebindAt: Long? = null,
 )
 
 internal object AssistantScheduleRepository {
@@ -33,6 +36,13 @@ internal object AssistantScheduleRepository {
     var notificationListenerConnected: Boolean
         get() = listenerConnection.value
         set(connected) { listenerConnection.value = connected }
+
+    fun markAssistantHumanActivity(context: Context, now: Long = System.currentTimeMillis()) {
+        preferences(context).edit().putLong("assistant_human_activity_at", now).apply()
+    }
+
+    fun lastAssistantHumanActivity(context: Context): Long =
+        preferences(context).getLong("assistant_human_activity_at", 0L)
 
     fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences("eta_proactive_alarm", Context.MODE_PRIVATE)
@@ -55,6 +65,9 @@ internal object AssistantScheduleRepository {
             notificationsAllowed = notifications?.areNotificationsEnabled() == true,
             notificationListenerGranted = listenerGranted,
             notificationListenerConnected = listenerGranted && notificationListenerConnected,
+            wakeAlarmMode = prefs.getString("wake_alarm_mode", null),
+            notificationListenerConnectedAt = time("listener_connected_at"),
+            notificationListenerRebindAt = time("listener_rebind_at"),
             ignoringBatteryOptimizations = runCatching {
                 context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
             }.getOrDefault(false),

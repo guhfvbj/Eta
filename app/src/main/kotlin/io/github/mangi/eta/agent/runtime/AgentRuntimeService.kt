@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.runtime
 
+import io.github.mangi.eta.data.repository.AssistantScheduleRepository
 import io.github.mangi.eta.agent.proactive.ProactiveFenceParser
 import io.github.mangi.eta.agent.proactive.ProactiveRunner
 import io.github.mangi.eta.agent.proactive.ProactiveTurnPostProcessor
@@ -514,6 +515,12 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 return null
             }
         }
+        if (run.conversationId == PersonalAssistantSession.CONVERSATION_ID &&
+            request.operation == AgentRuntimeWire.OP_CHAT && request.proactiveOrigin == null &&
+            request.handoff?.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE &&
+            AgentUiHandoffPayload.from(request.handoff.payload).promptSupplement?.source !=
+                AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB
+        ) AssistantScheduleRepository.markAssistantHumanActivity(applicationContext)
         admission.replacedRuns.forEach { cancelRun(it.runId) }
         runCatching {
             startService(Intent(this, AgentRuntimeService::class.java).setAction(ACTION_KEEP_ALIVE))
@@ -958,6 +965,9 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             return
         }
         resetJobWakeBudget(run.conversationId)
+        if (run.conversationId == PersonalAssistantSession.CONVERSATION_ID) {
+            AssistantScheduleRepository.markAssistantHumanActivity(applicationContext)
+        }
         AndroidAgentLogger.info(
             "Agent runtime supplement received: index=${event.index}, chars=${event.text.length}"
         )

@@ -41,6 +41,7 @@ internal fun ApprovalGateSettingsScreen(
         item(key = "approval_settings") {
             AssistantCard {
                 SwitchPreference(title = stringResource(R.string.assistant_approval_enabled), checked = settings.approvalGateEnabled,
+                    summary = if (settings.approvalGateEnabled) null else stringResource(R.string.assistant_approval_disabled_hint),
                     onCheckedChange = { value -> update { it.copy(approvalGateEnabled = value) } })
                 GlassDropdownPreference(title = stringResource(R.string.assistant_approval_scope),
                     items = listOf(stringResource(R.string.assistant_approval_all), stringResource(R.string.assistant_approval_proactive)),

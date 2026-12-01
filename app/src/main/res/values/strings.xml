@@ -2124,7 +2124,7 @@
     <string name="assistant_models_heartbeat">Heartbeat and goal checks</string>
     <string name="assistant_models_feed">Daily feed digest</string>
     <string name="assistant_models_routine">Routine default</string>
-    <string name="assistant_models_heartbeat_hint">A fast, inexpensive model works well for recurring checks.</string>
+    <string name="assistant_models_heartbeat_hint">A fast model checks quietly. When the check uses a different model or reasoning effort, important findings go to your Personal Assistant model for verification and drafting.</string>
     <string name="assistant_models_feed_hint">A summarization model works well for daily briefs.</string>
     <string name="assistant_models_routine_hint">An individual routine can override this model.</string>
     <string name="assistant_models_model">Model</string>
@@ -2132,6 +2132,8 @@
     <string name="assistant_models_reasoning">Reasoning effort</string>
     <string name="assistant_models_follow_reasoning">Follow model default</string>
     <string name="assistant_approval_enabled">Require approval for sensitive tools</string>
+    <string name="assistant_approval_disabled">Off</string>
+    <string name="assistant_approval_disabled_hint">Tool approval and takeover sheets are off. Editing SOUL.md still requires confirmation.</string>
     <string name="assistant_approval_scope">Approval scope</string>
     <string name="assistant_approval_all">All conversations</string>
     <string name="assistant_approval_proactive">Proactive tasks and Personal Assistant</string>
@@ -2220,4 +2222,17 @@
     <string name="scheduled_editor_session_mode">Result destination</string>
     <string name="scheduled_session_option_isolated">New conversation each run</string>
     <string name="scheduled_session_option_dedicated">Reuse the task conversation</string>
+
+    <string name="assistant_high_precision_wake">High-precision wake</string>
+    <string name="assistant_high_precision_wake_hint">Uses Android alarm-clock scheduling to reduce system batching. Android may show an alarm icon. Turn it off to use standard exact idle wake when allowed.</string>
+    <string name="assistant_notification_wake">Wake on important notifications</string>
+    <string name="assistant_notification_wake_hint">Groups notifications for 45 seconds and waits at least 15 minutes between wakes. Respects quiet hours and recent chats.</string>
+    <string name="assistant_calendar_wake">Wake before calendar events</string>
+    <string name="assistant_calendar_wake_hint">With calendar access, checks about 30 minutes before upcoming timed events if the regular check would arrive later.</string>
+    <string name="assistant_wake_mode_status">Registered wake mode: %1$s</string>
+    <string name="assistant_wake_mode_alarm_clock">Android alarm clock</string>
+    <string name="assistant_wake_mode_exact">Exact idle wake</string>
+    <string name="assistant_wake_mode_inexact">Flexible wake</string>
+    <string name="assistant_listener_last_connected">Listener last connected: %1$s</string>
+    <string name="assistant_listener_last_rebind">Listener reconnect requested: %1$s</string>
 </resources>

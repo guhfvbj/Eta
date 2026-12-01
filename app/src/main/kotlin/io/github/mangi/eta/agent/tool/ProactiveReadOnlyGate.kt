@@ -9,6 +9,7 @@ import io.github.mangi.eta.data.model.ProactiveTurnOrigin
 import io.github.mangi.eta.data.model.ToolRecipe
 import io.github.mangi.eta.data.model.ToolRecipeConstants
 import io.github.mangi.eta.data.model.ToolRecipeStep
+import org.json.JSONObject
 
 /** 无人值守巡检只执行可证明为只读的配方步骤。 */
 internal object ProactiveReadOnlyGate {
@@ -24,6 +25,20 @@ internal object ProactiveReadOnlyGate {
             name in AgentTerminalToolCatalog.names || name in AgentFileToolCatalog.writes ||
             name in AgentRecipeToolCatalog.names ||
             name in setOf(AgentStateToolCatalog.WRITE, "memory_write", "skills_install_from_github")
+
+    fun blocksToolCall(name: String, argumentsJson: String, verifiedReadsOnly: Boolean): Boolean {
+        if (blocksLocalTool(name)) return true
+        if (!verifiedReadsOnly) return false
+        if (name.startsWith("mcp_")) return true
+        if (name != "browser_use") return false
+        val args = runCatching { JSONObject(argumentsJson) }.getOrNull() ?: return true
+        return blocksStagedBrowserAction(args.optString("action").trim().lowercase(), args.optString("url").trim())
+    }
+
+    fun blocksStagedBrowserAction(action: String, url: String): Boolean =
+        action !in setOf("navigate", "get_readable", "get_text", "find_elements", "scroll", "screenshot",
+            "get_page_info", "go_back", "go_forward", "reload", "wait_for_selector") ||
+            action == "navigate" && !url.startsWith("https://", true) && !url.startsWith("http://", true)
 
     fun stepAllowed(step: ToolRecipeStep): Boolean = when (step) {
         is ToolRecipeStep.FileRead, is ToolRecipeStep.SettingsRead, is ToolRecipeStep.ContentQuery,

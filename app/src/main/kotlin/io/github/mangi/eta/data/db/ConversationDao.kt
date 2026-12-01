@@ -52,6 +52,11 @@ internal interface ConversationDao : ChunkedTextDao {
     )
     suspend fun recentAssistantContext(id: String): List<String>
 
+    @Query("SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = :id AND type = 'assistant' " +
+        "AND origin IN ('heartbeat', 'goal_check', 'feed', 'routine') AND sort_index > COALESCE(" +
+        "(SELECT MAX(sort_index) FROM conversation_messages WHERE conversation_id = :id AND type = 'user' AND origin = 'human'), -1)")
+    suspend fun unansweredProactiveCount(id: String): Int
+
     @Query("SELECT id, title, created_at, updated_at, is_pinned FROM conversations")
     suspend fun conversationIdentities(): List<ConversationIdentity>
 

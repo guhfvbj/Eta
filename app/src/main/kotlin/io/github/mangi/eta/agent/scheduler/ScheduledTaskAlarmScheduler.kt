@@ -7,6 +7,7 @@ import android.content.Intent
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.repository.ScheduledTaskRepository
+import io.github.mangi.eta.ui.MainActivity
 
 /**
  * 单一主闹钟调度器。
@@ -33,22 +34,16 @@ internal object ScheduledTaskAlarmScheduler {
         }
 
         val triggerAt = maxOf(nextTask.nextRunAt, nowMs + MIN_FUTURITY_MS)
-        val canExact = runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
         try {
-            if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-            } else {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+            val mode = ReliableWakeAlarm.schedule(alarmManager, triggerAt, pendingIntent, alarmClock = true) {
+                val show = Intent(appContext, MainActivity::class.java)
+                    .setAction(MainActivity.ACTION_OPEN_SCHEDULED_TASK_DETAIL)
+                    .putExtra(MainActivity.EXTRA_SCHEDULED_TASK_ID, nextTask.id)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                PendingIntent.getActivity(appContext, REQUEST_CODE, show,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             }
-            AndroidAgentLogger.debug {
-                "Scheduled task alarm synced: exact=$canExact delta_ms=${triggerAt - nowMs}"
-            }
-        } catch (security: SecurityException) {
-            // 精确闹钟权限可能在并发瞬间被撤销，降级为非精确唤醒并记录日志。
-            AndroidAgentLogger.warn("Exact alarm denied, falling back to inexact: type=${security.safeLogType()}")
-            runCatching {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-            }
+            AndroidAgentLogger.debug { "Scheduled task alarm synced: mode=${mode.wireValue} delta_ms=${triggerAt - nowMs}" }
         } catch (failure: RuntimeException) {
             AndroidAgentLogger.warn("Scheduled task alarm sync failed: type=${failure.safeLogType()}")
         }

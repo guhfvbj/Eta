@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.approval
 
 import android.content.Context
 import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +13,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -27,6 +31,7 @@ internal class ToolApprovalGate(
         val request: ApprovalRequest,
         val completion: CompletableDeferred<ApprovalDecision>,
         val onEvent: (ApprovalRequest, ApprovalDecision?) -> Unit,
+        val requiredWhenDisabled: Boolean,
         val active: CompletableDeferred<Unit> = CompletableDeferred(),
         var resolving: Boolean = false,
     )
@@ -37,6 +42,21 @@ internal class ToolApprovalGate(
     val pending = current.asStateFlow()
     private val waiting = MutableStateFlow(0)
     val queuedCount = waiting.asStateFlow()
+
+    @Volatile
+    var optionalApprovalsEnabled: Boolean = true
+        private set
+
+    fun updateOptionalApprovals(enabled: Boolean): Unit = synchronized(lock) {
+        if (optionalApprovalsEnabled == enabled) return@synchronized
+        optionalApprovalsEnabled = enabled
+        if (!enabled) {
+            queue.filterNot { it.requiredWhenDisabled }.forEach { entry ->
+                removeLocked(entry, cancellationDecision(entry.request.assessment))
+            }
+            publishLocked()
+        }
+    }
 
     // 只发布状态和排队回调时持锁；耗时通知、IPC 和授权写盘在锁外。
     private val callbacks = Channel<() -> Unit>(Channel.UNLIMITED)
@@ -50,21 +70,21 @@ internal class ToolApprovalGate(
     fun evaluateBlocking(
         runId: String, conversationId: String?, tool: String, assessment: ToolRiskAssessment,
         controller: AgentRunController, handoffSessionKey: String? = null, onHandoff: () -> Unit = {},
-        allowConversation: Boolean = true, argumentsPreview: String = "",
+        allowConversation: Boolean = true, argumentsPreview: String = "", requiredWhenDisabled: Boolean = false,
         onEvent: (ApprovalRequest, ApprovalDecision?) -> Unit = { _, _ -> },
     ): ApprovalDecision = runBlocking {
         evaluate(runId, conversationId, tool, assessment, controller, handoffSessionKey, onHandoff,
-            allowConversation, argumentsPreview, onEvent)
+            allowConversation, argumentsPreview, requiredWhenDisabled, onEvent)
     }.also { controller.throwIfCancelled() }
 
     suspend fun evaluate(
         runId: String, conversationId: String?, tool: String, assessment: ToolRiskAssessment,
         controller: AgentRunController, handoffSessionKey: String? = null, onHandoff: () -> Unit = {},
-        allowConversation: Boolean = true, argumentsPreview: String = "",
+        allowConversation: Boolean = true, argumentsPreview: String = "", requiredWhenDisabled: Boolean = false,
         onEvent: (ApprovalRequest, ApprovalDecision?) -> Unit = { _, _ -> },
     ): ApprovalDecision = coroutineScope {
         val grantConversation = conversationId.takeIf { allowConversation }
-        val cancelled = if (assessment.requiresHumanHandoff) ApprovalDecision.HANDOFF_CANCELLED else ApprovalDecision.DENY
+        val cancelled = cancellationDecision(assessment)
         if (controller.isCancelled) return@coroutineScope cancelled
         if (!assessment.requiresApproval || grants.allows(tool, assessment, grantConversation)) {
             return@coroutineScope ApprovalDecision.ALLOW_ONCE
@@ -73,11 +93,13 @@ internal class ToolApprovalGate(
             argumentsPreview.take(640).ifBlank { ToolRiskClassifier.preview(tool, assessment) }, assessment,
             assessment.canGrantConversation && !grantConversation.isNullOrBlank(), assessment.canGrantAlways,
             clock(), timeoutMs, handoffSessionKey.takeIf { assessment.requiresHumanHandoff })
-        val entry = Entry(request, CompletableDeferred(), onEvent)
+        val entry = Entry(request, CompletableDeferred(), onEvent, requiredWhenDisabled)
         val binding = controller.register { finish(entry, cancelled) }
         try {
             synchronized(lock) {
-                if (controller.isCancelled) return@coroutineScope cancelled
+                if (controller.isCancelled || !optionalApprovalsEnabled && !requiredWhenDisabled) {
+                    return@coroutineScope cancelled
+                }
                 queue.addLast(entry)
                 publishLocked()
             }
@@ -127,15 +149,23 @@ internal class ToolApprovalGate(
     }
 
     private fun finish(entry: Entry, decision: ApprovalDecision): Boolean = synchronized(lock) {
-        val wasActive = queue.firstOrNull() === entry
-        if (!queue.remove(entry)) return@synchronized false
+        if (!removeLocked(entry, decision)) return@synchronized false
+        publishLocked()
+        true
+    }
+
+    private fun removeLocked(entry: Entry, decision: ApprovalDecision): Boolean {
+        val wasActive = current.value?.id == entry.request.id
+        if (!queue.remove(entry)) return false
         if (wasActive) callbacks.trySend { onWithdrawn(entry.request) }
         callbacks.trySend { entry.onEvent(entry.request, decision) }
         entry.completion.complete(decision)
         entry.active.complete(Unit)
-        publishLocked()
-        true
+        return true
     }
+
+    private fun cancellationDecision(assessment: ToolRiskAssessment): ApprovalDecision =
+        if (assessment.requiresHumanHandoff) ApprovalDecision.HANDOFF_CANCELLED else ApprovalDecision.DENY
 
     private fun publishLocked() {
         while (true) {
@@ -175,13 +205,20 @@ internal class ToolApprovalGate(
 /** Runtime 与通知操作共享同一队列。 */
 internal object RuntimeToolApprovals {
     @Volatile private var gate: ToolApprovalGate? = null
+    private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun get(context: Context): ToolApprovalGate = gate ?: synchronized(this) {
         gate ?: context.applicationContext.let { app ->
             ToolApprovalGate(ApprovalGrantStore(app.filesDir),
                 onPending = { ApprovalNotificationManager.show(app, it) },
                 onWithdrawn = { ApprovalNotificationManager.dismiss(app, it.id) },
-            ).also { gate = it }
+            ).also { activeGate ->
+                gate = activeGate
+                settingsScope.launch {
+                    RuntimeConfigRepository.proactiveSettingsFlow().map { it.approvalGateEnabled }
+                        .distinctUntilChanged().collect { activeGate.updateOptionalApprovals(it) }
+                }
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.runtime.ipc
 
+import io.github.mangi.eta.agent.proactive.ProactiveReviewStage
 import io.github.mangi.eta.agent.approval.ApprovalDecision
 import io.github.mangi.eta.agent.approval.ApprovalRequest
 import io.github.mangi.eta.data.model.ProactiveTurnOrigin
@@ -213,6 +214,7 @@ internal object AgentRuntimeWire {
         val assistantScreenContext: String = "",
         val proactiveOrigin: ProactiveTurnOrigin? = null,
         val proactiveSourceId: String? = null,
+        val proactiveStage: ProactiveReviewStage = ProactiveReviewStage.DIRECT,
     ) {
         // 旧入口沿用会话 handoff；无持久会话的入口以首个 run 为会话起点。
         val effectiveModelSessionId: String
@@ -363,6 +365,7 @@ internal object AgentRuntimeWire {
         putString(KEY_MODEL_SESSION_ID, request.modelSessionId)
         request.proactiveOrigin?.let { putString("proactive_origin", it.wireValue) }
         request.proactiveSourceId?.let { putString("proactive_source_id", it) }
+        if (request.proactiveStage != ProactiveReviewStage.DIRECT) putString("proactive_stage", request.proactiveStage.name)
         putString(KEY_PROVIDER_ID, request.config.providerId)
         putString(KEY_PROVIDER_NAME, request.config.providerName)
         putString(KEY_PROVIDER_TYPE, request.config.providerType)
@@ -504,6 +507,8 @@ internal object AgentRuntimeWire {
             proactiveOrigin = bundle.getString("proactive_origin")?.let(ProactiveTurnOrigin::fromWireValue)
                 ?.takeIf { it.isProactive },
             proactiveSourceId = bundle.getString("proactive_source_id")?.take(256),
+            proactiveStage = ProactiveReviewStage.entries.firstOrNull { it.name == bundle.getString("proactive_stage") }
+                ?: ProactiveReviewStage.DIRECT,
             config = AgentModelClient.ModelConfig(
                 providerId = bundle.getString(KEY_PROVIDER_ID).orEmpty(),
                 providerName = bundle.getString(KEY_PROVIDER_NAME).orEmpty(),

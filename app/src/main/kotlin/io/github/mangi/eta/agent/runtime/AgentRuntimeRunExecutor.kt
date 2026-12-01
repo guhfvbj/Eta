@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.runtime
 
+import io.github.mangi.eta.agent.proactive.ProactiveReviewStage
 import io.github.mangi.eta.agent.tool.ProactiveReadOnlyGate
 import io.github.mangi.eta.data.model.ScheduledTaskSessionMode
 import io.github.mangi.eta.agent.model.catalog.AssistantStateToolAccess
@@ -93,7 +94,7 @@ internal fun resolveRuntimeTurnOrigin(
 
 internal fun requiresToolApproval(
     gateEnabled: Boolean, requiresOnce: Boolean, assessment: ToolRiskAssessment,
-): Boolean = requiresOnce || assessment.requiresHumanHandoff || gateEnabled && assessment.requiresApproval
+): Boolean = requiresOnce || gateEnabled && assessment.requiresApproval
 
 internal fun recipesEnabledForRun(
     scheduledRunContext: ScheduledTaskRunContext?,
@@ -187,6 +188,7 @@ internal class AgentRuntimeRunExecutor(
             val independentAssistantState = usesIndependentAssistantState(personalAssistant, origin)
             val proactiveSettings = runBlocking { RuntimeConfigRepository.proactiveSettings() }
             val unattendedCheck = ProactiveReadOnlyGate.appliesTo(origin)
+            val stagedPatrol = unattendedCheck && request.proactiveStage != ProactiveReviewStage.DIRECT
             val inspectionEnabled = unattendedCheck && proactiveSettings.backgroundLocalInspection
             val readOnlyFileTools = if (unattendedCheck) inspectionEnabled && currentPermissions().terminalTools
                 else request.config.terminalTools
@@ -255,7 +257,9 @@ internal class AgentRuntimeRunExecutor(
                 io.github.mangi.eta.agent.device.RootAccess.awaitOrRetryIfPreviouslyGranted(appContext)
             }
             val pendingSkillConflict = PendingSkillConflictCapabilityParser.parse(request.history)
-            val mcpSnapshot = if (scheduledRunContext?.capabilities?.mcpTools == false) {
+            val mcpSnapshot = if (stagedPatrol || (unattendedCheck && !gateEnabled) ||
+                scheduledRunContext?.capabilities?.mcpTools == false
+            ) {
                 McpRunSnapshot.EMPTY
             } else {
                 runBlocking {
@@ -283,18 +287,26 @@ internal class AgentRuntimeRunExecutor(
             }
             val proactiveGuidance = if (personalAssistant || origin.isProactive) runBlocking {
                 ProactivePromptBuilder.guidance(appContext, origin, request.proactiveSourceId,
-                    includeMemoryExcerpt = !assistantState.independentPersona && !memoryContext.enabled && remoteMemory == null)
+                    includeMemoryExcerpt = !assistantState.independentPersona && !memoryContext.enabled && remoteMemory == null,
+                    stage = request.proactiveStage.takeIf { stagedPatrol } ?: ProactiveReviewStage.DIRECT)
             } else ""
             val approvalGate = RuntimeToolApprovals.get(appContext)
+            fun gateCurrentlyEnabled(): Boolean = gateEnabled && approvalGate.optionalApprovalsEnabled
+
+            fun patrolReadOnlyError() = AgentModelClient.ToolResult(
+                JSONObject().put("ok", false).put("code", "PATROL_READ_ONLY")
+                    .put("message", "后台巡检不允许此工具").toString(),
+            )
+
             fun evaluateApproval(
                 tool: String, assessment: ToolRiskAssessment, controller: AgentRunController,
                 handoffSessionKey: String? = null, argumentsPreview: String = "",
-                requireOnce: Boolean = false, onHandoff: () -> Unit = {},
+                requireOnce: Boolean = false, enabledForCall: Boolean = gateCurrentlyEnabled(), onHandoff: () -> Unit = {},
             ): ApprovalDecision {
-                if (!requiresToolApproval(gateEnabled || unattendedCheck, requireOnce, assessment)) return ApprovalDecision.ALLOW_ONCE
+                if (!requiresToolApproval(enabledForCall, requireOnce, assessment)) return ApprovalDecision.ALLOW_ONCE
                 return approvalGate.evaluateBlocking(request.runId, handoffConversationId, tool, assessment,
                     controller, handoffSessionKey, onHandoff, allowConversation = !origin.isProactive,
-                    argumentsPreview = argumentsPreview) { pending, decision ->
+                    argumentsPreview = argumentsPreview, requiredWhenDisabled = requireOnce) { pending, decision ->
                     // 审批等待是运行期状态，不进入聊天归档。
                     val event = if (decision == null) AgentEvent.ApprovalPending(pending)
                         else AgentEvent.ApprovalResolved(pending.id, decision)
@@ -328,6 +340,7 @@ internal class AgentRuntimeRunExecutor(
                 },
                 readOnlyFileToolsEnabled = { readOnlyFileTools && currentPermissions().terminalTools },
                 unattendedPatrol = unattendedCheck,
+                stagedPatrol = stagedPatrol,
                 backgroundLocalInspection = { inspectionEnabled && currentPermissions().terminalTools },
                 deviceDirectToolsEnabled = {
                     request.config.deviceDirectTools && currentPermissions().deviceDirectTools
@@ -352,12 +365,16 @@ internal class AgentRuntimeRunExecutor(
                     approvalFailure(evaluateApproval(name, assessment, runController))
                 },
                 approvePatrolQuery = { command, assessment ->
-                    val preview = ToolRiskClassifier.argumentsPreview(AgentModelClient.ToolCall(
-                        "", "terminal", JSONObject().put("command", command).toString(),
-                    ))
-                    approvalFailure(evaluateApproval(
-                        "recipe_shell", assessment, runController, argumentsPreview = preview, requireOnce = true,
-                    ))
+                    if (!gateCurrentlyEnabled()) {
+                        patrolReadOnlyError()
+                    } else {
+                        val preview = ToolRiskClassifier.argumentsPreview(AgentModelClient.ToolCall(
+                            "", "terminal", JSONObject().put("command", command).toString(),
+                        ))
+                        approvalFailure(evaluateApproval(
+                            "recipe_shell", assessment, runController, argumentsPreview = preview, enabledForCall = true,
+                        ))
+                    }
                 },
                 openVikingAllowed = remoteMemory != null,
                 readOnlyOpenViking = origin.isProactive,
@@ -403,9 +420,12 @@ internal class AgentRuntimeRunExecutor(
                 virtualDisplayEnabled = { currentPermissions().virtualDisplay },
             )
             fun approveCall(
-                call: AgentModelClient.ToolCall, controller: AgentRunController,
+                call: AgentModelClient.ToolCall, controller: AgentRunController, enabledForCall: Boolean = gateCurrentlyEnabled(),
             ): Pair<ApprovalDecision, ToolRiskAssessment> {
                 val actual = AgentToolGroupCatalog.target(call) ?: call
+                if (!enabledForCall && actual.name != AgentStateToolCatalog.WRITE) {
+                    return ApprovalDecision.ALLOW_ONCE to ToolRiskAssessment.SAFE
+                }
                 val visibleTarget = try { executor.approvalTarget(actual) }
                 catch (_: org.json.JSONException) { null }
                 val mcpTool = mcpSnapshot.resolve(actual.name)
@@ -426,6 +446,7 @@ internal class AgentRuntimeRunExecutor(
                 val decision = evaluateApproval(actual.name, assessment, controller,
                     handoffSessionKey = browserKey.takeIf { actual.name == "browser_use" },
                     argumentsPreview = ToolRiskClassifier.argumentsPreview(actual),
+                    enabledForCall = enabledForCall,
                     requireOnce = roleplayContext == null && actual.name == AgentStateToolCatalog.WRITE &&
                         assessment.target == "SOUL.md",
                 ) {
@@ -599,13 +620,12 @@ internal class AgentRuntimeRunExecutor(
             }
             val runToolExecutor = AgentModelClient.ToolExecutor { incoming ->
                 val call = AgentToolGroupCatalog.target(incoming) ?: incoming
-                if (unattendedCheck && ProactiveReadOnlyGate.blocksLocalTool(call.name)) {
-                    return@ToolExecutor AgentModelClient.ToolResult(
-                        JSONObject().put("ok", false).put("code", "PATROL_READ_ONLY")
-                            .put("message", "后台巡检不允许此工具").toString(),
+                val enabledForCall = gateCurrentlyEnabled()
+                if (unattendedCheck && ProactiveReadOnlyGate.blocksToolCall(
+                        call.name, call.argumentsJson, verifiedReadsOnly = stagedPatrol || !enabledForCall,
                     )
-                }
-                val (decision, assessment) = approveCall(call, runController)
+                ) return@ToolExecutor patrolReadOnlyError()
+                val (decision, assessment) = approveCall(call, runController, enabledForCall)
                 approvalFailure(decision)?.let { return@ToolExecutor it }
                 val soulAuthorized = decision == ApprovalDecision.ALLOW_ONCE && roleplayContext == null && call.name == AgentStateToolCatalog.WRITE &&
                     assessment.target == "SOUL.md"
@@ -640,7 +660,7 @@ internal class AgentRuntimeRunExecutor(
                 prompt = request.prompt,
                 assistantScreenContext = request.assistantScreenContext,
                 extraSystemContext = listOfNotNull(scheduledRunContext?.buildSystemGuidance(),
-                    AgentPromptBuilder.approvalPolicy).joinToString("\n\n"),
+                    AgentPromptBuilder.approvalContext(gateCurrentlyEnabled())).joinToString("\n\n"),
                 assistantState = assistantState,
                 assistantTurnGuidance = proactiveGuidance,
                 stateToolAccess = if (allowStateWrites) AssistantStateToolAccess.WRITE

@@ -30,8 +30,12 @@ internal object ProactiveTurnPostProcessor {
     internal suspend fun process(
         database: EtaDatabase, settings: ProactiveSettings, runId: String, text: String,
         origin: ProactiveTurnOrigin, sourceId: String?, now: Long,
+    ): ProactiveMessageMeta = processParsed(database, settings, runId, ProactiveFenceParser.parse(text), origin, sourceId, now)
+
+    internal suspend fun processParsed(
+        database: EtaDatabase, settings: ProactiveSettings, runId: String, parsed: ProactiveMessageMeta,
+        origin: ProactiveTurnOrigin, sourceId: String?, now: Long,
     ): ProactiveMessageMeta {
-        val parsed = ProactiveFenceParser.parse(text)
         return database.withTransaction {
             val dao = database.proactiveDao()
             val zone = ZoneId.systemDefault()

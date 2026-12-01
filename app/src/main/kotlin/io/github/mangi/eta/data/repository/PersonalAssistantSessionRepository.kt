@@ -33,6 +33,7 @@ internal object PersonalAssistantSessionRepository {
             dao.resetAssistantConversationMetadata(id)
             dao.touchConversation(id, System.currentTimeMillis())
         }
+        AssistantScheduleRepository.preferences(context).edit().remove("assistant_human_activity_at").apply()
         PersonalAssistantUnreadStore.get(context).markRead()
     }
 }

@@ -129,6 +129,7 @@ internal class AgentLocalTools(
     private val originConversationId: String? = null,
     private val readOnlyFileToolsEnabled: () -> Boolean = terminalToolsEnabled,
     private val unattendedPatrol: Boolean = false,
+    private val stagedPatrol: Boolean = false,
     private val backgroundLocalInspection: () -> Boolean = readOnlyFileToolsEnabled,
     private val approvePatrolQuery: ((String, ToolRiskAssessment) -> AgentModelClient.ToolResult?)? = null,
 ) : AgentModelClient.ToolExecutor, AutoCloseable {
@@ -179,7 +180,8 @@ internal class AgentLocalTools(
 
     private fun recipeStepPermission(step: ToolRecipeStep): Boolean = when (step) {
         is ToolRecipeStep.HttpRequest -> browserToolsEnabled() && isToolEnabled("fetch_url")
-        is ToolRecipeStep.RootShell -> (terminalToolsEnabled() || unattendedPatrol && backgroundLocalInspection()) && isToolEnabled("terminal")
+        is ToolRecipeStep.RootShell -> (!stagedPatrol || ProactiveReadOnlyGate.automaticShellAllowed(step.command)) &&
+            (terminalToolsEnabled() || unattendedPatrol && backgroundLocalInspection()) && isToolEnabled("terminal")
         is ToolRecipeStep.FileRead -> readOnlyFileToolsEnabled() && isToolEnabled("read_file")
         is ToolRecipeStep.FileWrite -> terminalToolsEnabled() && isToolEnabled("write_file")
         is ToolRecipeStep.SettingsRead -> deviceSensitiveReadToolsEnabled() && isToolEnabled("get_setting")

@@ -335,10 +335,15 @@ internal object AgentPromptBuilder {
             }) +
             "表格的表头、分隔行和每个数据行必须各自独占一行，表格前后留空行；不要为了显得结构化而滥用格式。"
 
-    internal const val approvalPolicy =
+    internal const val approvalGatePolicy =
         "高风险工具可能暂停等待用户审批。遇到 APPROVAL_DENIED、APPROVAL_TIMEOUT 或 HANDOFF_CANCELLED，明确说明结果，禁止重试或换工具绕过。" +
-            "不得索要、存储或输入密码、验证码或支付凭据。遇到登录、验证码、CAPTCHA 或付款确认界面，调用 present_to_user 并说明接管理由。" +
             "收到 HANDOFF_COMPLETED 后重新观察现场，继续剩余工作，避免重复用户已完成的动作。"
+
+    internal const val credentialHandoffPolicy =
+        "不得索要、存储或输入密码、验证码或支付凭据。遇到登录、验证码、CAPTCHA 或付款确认界面，调用 present_to_user 并说明接管理由。"
+
+    internal fun approvalContext(gateEnabled: Boolean): String =
+        if (gateEnabled) "$approvalGatePolicy\n\n$credentialHandoffPolicy" else credentialHandoffPolicy
 
     private const val guiScreenRules =
         "用户消息已附助理唤醒时的截图或应用内容时，优先据此理解当前应用和画面并回答，不要重复获取同一上下文；" +
