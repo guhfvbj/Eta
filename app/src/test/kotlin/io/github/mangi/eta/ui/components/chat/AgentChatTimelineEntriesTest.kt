@@ -1,5 +1,6 @@
 package io.github.mangi.eta.ui.components.chat
 
+import io.github.mangi.eta.data.model.ProactiveTurnOrigin
 import io.github.mangi.eta.ui.model.AgentMessageUi
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
@@ -117,6 +118,24 @@ class AgentChatTimelineEntriesTest {
 
         assertEquals(AgentTimelineEntry.WorkProcess(previous[0].key, listOf(notice, thinking)), next[0])
         assertEquals(previous[1].key, next[1].key)
+    }
+
+    @Test
+    fun heartbeatMarkerKeepsTurnBoundaryWithoutTakingAListSlot() {
+        val heartbeat = ProactiveTurnOrigin.HEARTBEAT.wireValue
+        val earlier = AgentMessageUi("earlier", "Earlier reply")
+        val marker = UserMessageUi("heartbeat-marker", "[主动消息 · 心跳巡检]",
+            origin = UserMessageOrigin.BackgroundJob, proactiveOrigin = heartbeat)
+        val assistant = AgentMessageUi("heartbeat-reply", "A deadline is approaching.", origin = heartbeat)
+        val routine = marker.copy(id = "routine-marker", content = "Routine",
+            proactiveOrigin = ProactiveTurnOrigin.ROUTINE.wireValue)
+        val messages = listOf(earlier, marker, assistant, routine)
+
+        assertEquals(
+            listOf(earlier, assistant, routine).map { AgentTimelineEntry.Message(it) },
+            messages.toTimelineEntries(),
+        )
+        assertEquals(setOf(earlier.id, assistant.id), resolveFinalResultMessageIds(messages))
     }
 
     private fun backgroundJobNotice() = UserMessageUi(

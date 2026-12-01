@@ -85,7 +85,7 @@ internal class ObsidianVaultTool(private val sharedStorage: Path) {
 
     companion object {
         private const val MAX_NOTE_BYTES = 256 * 1024
-        private val todo = Regex("""\s*[-+*]\s+\[ ]\s+(.+)""")
+        private val todo = Regex("""\s*[-+*]\s+\[ \]\s+(.+)""")
 
         internal fun resolveVault(sharedStorage: Path, requested: String): Path? = runCatching {
             val root = sharedStorage.toAbsolutePath().normalize()

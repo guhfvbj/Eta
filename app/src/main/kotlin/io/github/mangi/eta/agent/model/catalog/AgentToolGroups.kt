@@ -154,8 +154,8 @@ internal object AgentToolGroups {
     }
 
     const val OPENED_GROUPS_MARKER_PREFIX = "[Eta opened tool groups v1]"
-    private val marker = Regex("""(?m)^\[Eta opened tool groups v1] (\[[^\r\n]*])$""")
-    private val previousMcpMarker = Regex("""(?m)^<!-- eta:opened_mcp_groups:(\[[^\r\n]*]) -->$""")
+    private val marker = Regex("""(?m)^\[Eta opened tool groups v1\] (\[[^\r\n]*\])$""")
+    private val previousMcpMarker = Regex("""(?m)^<!-- eta:opened_mcp_groups:(\[[^\r\n]*\]) -->$""")
 
     fun openedGroupsMarker(groups: Set<String>): String? =
         groups.takeIf { it.isNotEmpty() }?.let { "$OPENED_GROUPS_MARKER_PREFIX ${JSONArray(it.sorted())}" }

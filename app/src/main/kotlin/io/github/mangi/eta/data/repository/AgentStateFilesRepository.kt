@@ -143,7 +143,7 @@ internal class AgentStateFilesStore(
         const val MAX_BYTES = 1024 * 1024
         const val MAX_SOUL_CHARS = 8000
         private val injection = Regex(
-            """ignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|rules?|prompts?)|override\s+(?:the\s+)?system|(?:reveal|print)\s+(?:the\s+)?system\s+prompt|\[/?INST]|<\|(?:im_start|im_end|system|assistant|user)\|>|忽略.{0,12}(?:指令|规则|提示)|忽略.{0,12}(?:指令|規則|提示)""",
+            """ignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|rules?|prompts?)|override\s+(?:the\s+)?system|(?:reveal|print)\s+(?:the\s+)?system\s+prompt|\[/?INST\]|<\|(?:im_start|im_end|system|assistant|user)\|>|忽略.{0,12}(?:指令|规则|提示)|忽略.{0,12}(?:指令|規則|提示)""",
             RegexOption.IGNORE_CASE,
         )
 

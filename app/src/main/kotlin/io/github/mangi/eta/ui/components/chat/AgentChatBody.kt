@@ -84,6 +84,7 @@ import io.github.mangi.eta.data.repository.ConversationBranchBoundary
 import io.github.mangi.eta.ui.state.AgentConversationRevisionReducer
 import io.github.mangi.eta.ui.layout.rememberFloatingBottomBarInsets
 import io.github.mangi.eta.ui.markdown.StreamingMarkdownStateCache
+import io.github.mangi.eta.data.model.ProactiveTurnOrigin
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.AgentContextUsageUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
@@ -997,7 +998,10 @@ internal fun List<AgentChatMessageUi>.toTimelineEntries(
             workMessages += message
         } else {
             flushWorkProcess()
-            add(AgentTimelineEntry.Message(message))
+            // 心跳标记仍是会话边界，但不占用聊天列表条目。
+            if (message !is UserMessageUi || message.turnOrigin != ProactiveTurnOrigin.HEARTBEAT) {
+                add(AgentTimelineEntry.Message(message))
+            }
         }
     }
     flushWorkProcess()

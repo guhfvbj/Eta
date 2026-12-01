@@ -288,6 +288,6 @@ internal class AgentWebTools(
         const val MAX_DOCUMENTS = 32
         const val MAX_RETAINED_CHARS = 4_000_000
         const val DOCUMENT_IDLE_TTL_SECONDS = 60 * 60L
-        val LINK_ID = Regex("\\[(\\d{1,3})]")
+        val LINK_ID = Regex("\\[(\\d{1,3})\\]")
     }
 }

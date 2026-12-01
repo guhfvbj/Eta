@@ -10,7 +10,7 @@ internal object OpenVikingCaptureSanitizer {
     private val credentialLine = Regex("(?im)((?:cookie|set-cookie|refresh[_-]?token|session[_-]?token|client[_-]?secret|(?:aws_)?secret[_-]?access[_-]?key|access[_-]?key(?:[_-]?(?:id|secret))?)[\"']?\\s*[:=]\\s*[\"']?)[^\\r\\n;\"'<>]+")
     private val cookies = Regex("(?i)((?:set-cookie|cookie)[\"']?\\s*[:=]\\s*[\"']?)[^\\r\\n\"'<>]+")
     private val uriCredentials = Regex("(?i)(\\b[a-z][a-z0-9+.-]*://)[^\\s/@]+:[^\\s/@]+@")
-    private val noise = Regex("(?is)^(?:ok|okay|thanks|thank you|你好|好的|好|谢谢|嗯|继续|已停止|已取消|\\[.*(?:omitted|redacted|隐藏|省略).*])[,!.。！\\s]*$")
+    private val noise = Regex("(?is)^(?:ok|okay|thanks|thank you|你好|好的|好|谢谢|嗯|继续|已停止|已取消|\\[.*(?:omitted|redacted|隐藏|省略).*\\])[,!.。！\\s]*$")
     private val errorStub = Regex("(?i)^(?:(?:error|exception|model_empty_response|model_output_limit)[:：\\s]|工具执行已结束|模型未返回|操作失败|已停止|已取消)")
     private val transient = Regex("(?im)(?:<hierarchy\\b|<node\\b[^>]*(?:bounds|resource-id)|\"(?:ui_nodes|accessibility_tree|observation_id)\"\\s*:|^\\s*(?:\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}|Traceback \\(most recent call last\\)|at [\\w.$]+\\([^)]*:[0-9]+\\)|\\$ (?:adb|cat|dumpsys)\\b))")
 

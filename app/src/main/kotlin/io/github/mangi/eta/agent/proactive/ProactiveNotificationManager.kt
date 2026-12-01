@@ -31,7 +31,7 @@ internal object ProactiveNotificationManager {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(when (origin) {
                 ProactiveTurnOrigin.FEED -> context.getString(R.string.assistant_feed_title)
-                ProactiveTurnOrigin.HEARTBEAT -> context.getString(R.string.assistant_heartbeat_title)
+                ProactiveTurnOrigin.HEARTBEAT -> context.getString(R.string.route_personal_assistant)
                 else -> label
             })
             .setContentText(summary.take(220))

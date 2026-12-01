@@ -67,9 +67,9 @@ internal object ProactiveReadOnlyGate {
 
     fun automaticShellAllowed(command: String): Boolean = readOnlyShell.matches(command.trim())
 
-    private val quotedPlaceholder = Regex("""'(\{\{[A-Za-z_][A-Za-z_0-9]*}})'""")
+    private val quotedPlaceholder = Regex("""'(\{\{[A-Za-z_][A-Za-z_0-9]*\}\})'""")
     private val queryWrapperPattern = Regex(
-        """sh (/[A-Za-z0-9_.-][A-Za-z0-9_./-]{1,511}) query(?: (?:\{\{[A-Za-z_][A-Za-z_0-9]*}}|[A-Za-z0-9_+.-]+)){0,12}""",
+        """sh (/[A-Za-z0-9_.-][A-Za-z0-9_./-]{1,511}) query(?: (?:\{\{[A-Za-z_][A-Za-z_0-9]*\}\}|[A-Za-z0-9_+.-]+)){0,12}""",
     )
 
     private val methodOverrideHeaders = setOf("x-http-method", "x-http-method-override", "x-method-override")
