@@ -65,6 +65,7 @@ import io.github.mangi.eta.core.AppStrings
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
 import io.github.mangi.eta.data.repository.ImageGenSettingsRepository
+import io.github.mangi.eta.data.repository.McpServerRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -167,6 +168,9 @@ internal class AgentRuntimeRunExecutor(
             val githubSkillSource = PublicGitHubSkillSource(
                 cacheRoot = appContext.cacheDir,
                 baseClient = AgentHttpClient.client,
+                bearerTokenProvider = {
+                    runCatching { runBlocking { McpServerRepository.githubCopilotMcpBearerToken() } }.getOrNull()
+                },
             )
             val skillContext = SkillContext(
                 installedSkills = skillIndexService.listInstalledSkills()

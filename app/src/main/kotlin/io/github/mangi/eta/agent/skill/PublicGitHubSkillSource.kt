@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.skill
 
 import io.github.mangi.eta.R
 import io.github.mangi.eta.core.AppStrings
+import io.github.mangi.eta.data.repository.normalizeGitHubBearerToken
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
@@ -12,10 +13,13 @@ import java.nio.file.LinkOption
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import okhttp3.Authenticator
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 
 internal data class GitHubSkillRepository(
@@ -237,20 +241,25 @@ internal object GitHubSkillRepositoryParser {
 /**
  * 公共 GitHub Skill 来源。
  *
- * 候选通过 GitHub API tree 发现；安装归档固定到 commit SHA 后从 codeload 下载。客户端不带
- * Token、不跟随重定向，并对 JSON 与 ZIP 响应分别设置硬上限。
+ * 仅发往 `https://api.github.com` 的请求可携带 Bearer Token。收到 401 后停用该 Token 并匿名重试一次。
+ * 安装归档固定到 commit SHA 后从 codeload 匿名下载。客户端拒绝重定向，并限制 JSON 与 ZIP 响应大小。
  */
 internal class PublicGitHubSkillSource(
     cacheRoot: File,
     baseClient: OkHttpClient,
+    private val bearerTokenProvider: () -> String? = { null },
 ) : Closeable {
     private val client = baseClient.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .authenticator(Authenticator.NONE)
         .build()
     private val cacheDirectory = File(cacheRoot, "skill-github")
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     private val closed = AtomicBoolean(false)
+    private val apiBearerToken by lazy {
+        AtomicReference<String?>(runCatching { normalizeGitHubBearerToken(bearerTokenProvider()) }.getOrNull())
+    }
 
     fun listCurated(): GitHubSkillInspection = inspect(
         GitHubSkillRepository(
@@ -427,14 +436,13 @@ internal class PublicGitHubSkillSource(
             }
         }
         return runCatching { JSONObject(bytes.toString(Charsets.UTF_8)) }
-            .getOrElse { throwable ->
+            .getOrElse {
                 throw GitHubSkillSourceException(
                     "INVALID_GITHUB_RESPONSE",
                     AppStrings.get(
                         R.string.skill_i18n_github_invalid_json,
                         "GitHub 返回了无效 JSON",
                     ),
-                    throwable,
                 )
             }
     }
@@ -462,76 +470,97 @@ internal class PublicGitHubSkillSource(
     private fun <T> execute(
         url: HttpUrl,
         accept: String = "application/vnd.github+json",
-        block: (okhttp3.Response) -> T,
+        block: (Response) -> T,
     ): T {
         ensureOpen()
-        val request = Request.Builder()
+        val anonymousRequest = Request.Builder()
             .url(url)
             .header("Accept", accept)
             .header("User-Agent", USER_AGENT)
             .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
             .build()
-        val call = client.newCall(request)
-        activeCalls += call
-        if (closed.get()) call.cancel()
-        return try {
-            call.execute().use { response ->
-                if (response.isRedirect) {
-                    throw GitHubSkillSourceException(
-                        "GITHUB_REDIRECT_REJECTED",
-                        AppStrings.get(
-                            R.string.skill_i18n_github_redirect_rejected,
-                            "GitHub 下载发生重定向，已拒绝访问其他主机",
-                        ),
-                    )
-                }
-                if (!response.isSuccessful) {
-                    val code = when (response.code) {
-                        403, 429 -> "GITHUB_RATE_LIMITED"
-                        404 -> "GITHUB_NOT_FOUND"
-                        else -> "GITHUB_REQUEST_FAILED"
-                    }
-                    val message = when (code) {
-                        "GITHUB_RATE_LIMITED" -> AppStrings.get(
-                            R.string.skill_i18n_github_rate_limited,
-                            "GitHub 请求受限，请稍后重试",
-                        )
-                        "GITHUB_NOT_FOUND" -> AppStrings.get(
-                            R.string.skill_i18n_github_not_found,
-                            "未找到公开 GitHub 仓库、ref 或路径",
-                        )
-                        else -> AppStrings.get(
-                            R.string.skill_i18n_github_request_failed,
-                            "GitHub 请求失败（HTTP %1\$d）",
-                            response.code,
-                        )
-                    }
-                    throw GitHubSkillSourceException(code, message)
-                }
-                block(response)
-            }
-        } catch (failure: GitHubSkillSourceException) {
-            throw failure
-        } catch (failure: IOException) {
-            val isCancelled = closed.get()
-            throw GitHubSkillSourceException(
-                code = if (isCancelled) "GITHUB_REQUEST_CANCELLED" else "GITHUB_NETWORK_ERROR",
-                message = if (isCancelled) {
-                    AppStrings.get(
-                        R.string.skill_i18n_github_request_cancelled,
-                        "GitHub 请求已取消",
-                    )
-                } else {
-                    AppStrings.get(
-                        R.string.skill_i18n_github_network_error,
-                        "无法访问 GitHub 公共仓库",
-                    )
-                },
-                cause = failure,
-            )
-        } finally {
-            activeCalls -= call
+        var token = if (url.scheme == "https" && url.host.equals(API_HOST, ignoreCase = true)) {
+            apiBearerToken.get()
+        } else {
+            null
         }
+        while (true) {
+            ensureOpen()
+            val sentToken = token
+            val request = sentToken?.let {
+                anonymousRequest.newBuilder().header("Authorization", "Bearer $it").build()
+            } ?: anonymousRequest
+            val call = client.newCall(request)
+            activeCalls += call
+            if (closed.get()) call.cancel()
+            try {
+                call.execute().use { response ->
+                    if (sentToken != null && response.code == 401) {
+                        apiBearerToken.set(null)
+                        token = null
+                    } else {
+                        checkResponse(response)
+                        return block(response)
+                    }
+                }
+            } catch (failure: GitHubSkillSourceException) {
+                throw failure
+            } catch (failure: IOException) {
+                val isCancelled = closed.get()
+                throw GitHubSkillSourceException(
+                    code = if (isCancelled) "GITHUB_REQUEST_CANCELLED" else "GITHUB_NETWORK_ERROR",
+                    message = if (isCancelled) {
+                        AppStrings.get(
+                            R.string.skill_i18n_github_request_cancelled,
+                            "GitHub 请求已取消",
+                        )
+                    } else {
+                        AppStrings.get(
+                            R.string.skill_i18n_github_network_error,
+                            "无法访问 GitHub 公共仓库",
+                        )
+                    },
+                    // A transport failure may retain details of the authenticated request.
+                    cause = failure.takeIf { sentToken == null },
+                )
+            } finally {
+                activeCalls -= call
+            }
+        }
+    }
+
+    private fun checkResponse(response: Response) {
+        if (response.isRedirect) {
+            throw GitHubSkillSourceException(
+                "GITHUB_REDIRECT_REJECTED",
+                AppStrings.get(
+                    R.string.skill_i18n_github_redirect_rejected,
+                    "GitHub 下载发生重定向，已拒绝访问其他主机",
+                ),
+            )
+        }
+        if (response.isSuccessful) return
+        val code = when (response.code) {
+            403, 429 -> "GITHUB_RATE_LIMITED"
+            404 -> "GITHUB_NOT_FOUND"
+            else -> "GITHUB_REQUEST_FAILED"
+        }
+        val message = when (code) {
+            "GITHUB_RATE_LIMITED" -> AppStrings.get(
+                R.string.skill_i18n_github_rate_limited,
+                "GitHub 请求受限，请稍后重试",
+            )
+            "GITHUB_NOT_FOUND" -> AppStrings.get(
+                R.string.skill_i18n_github_not_found,
+                "未找到公开 GitHub 仓库、ref 或路径",
+            )
+            else -> AppStrings.get(
+                R.string.skill_i18n_github_request_failed,
+                "GitHub 请求失败（HTTP %1\$d）",
+                response.code,
+            )
+        }
+        throw GitHubSkillSourceException(code, message)
     }
 
     private fun apiUrl(

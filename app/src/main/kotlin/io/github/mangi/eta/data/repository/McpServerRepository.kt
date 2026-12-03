@@ -155,6 +155,9 @@ internal object McpServerRepository {
 
     fun bearerToken(serverId: String): String? = secrets().bearerToken(serverId)
 
+    suspend fun githubCopilotMcpBearerToken(): String? =
+        findGitHubCopilotMcpBearerToken(::servers, ::bearerToken)
+
     private fun updateSecret(
         secretStore: McpSecretStore,
         server: McpServerSetting,
