@@ -3,6 +3,7 @@ package io.github.mangi.eta.agent.model
 import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolDirectory
+import io.github.mangi.eta.agent.model.catalog.AssistantStateToolAccess
 import io.github.mangi.eta.agent.runtime.resolveRuntimeTurnOrigin
 import io.github.mangi.eta.agent.runtime.usesIndependentAssistantState
 import io.github.mangi.eta.data.model.ProactiveTurnOrigin
@@ -15,10 +16,14 @@ import io.github.mangi.eta.agent.terminal.TerminalExecutionContext
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
 import io.github.mangi.eta.agent.memory.openviking.OpenVikingOpening
 import io.github.mangi.eta.agent.prompt.PromptCustomization
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
+import io.github.mangi.eta.agent.roleplay.CharacterCardCodec
+import io.github.mangi.eta.agent.roleplay.RoleplayRunContext
 import io.github.mangi.eta.agent.skill.SkillContext
 import io.github.mangi.eta.agent.skill.SkillIndexEntry
 import io.github.mangi.eta.agent.device.RootAccessState
 import io.github.mangi.eta.agent.device.RootAccessStatus
+import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +33,14 @@ import org.junit.Test
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 
 class AgentPromptBuilderTest {
+    private val populatedAssistantState = AssistantStatePrompt(
+        soul = "Fixture assistant persona",
+        user = "Fixture user preferences",
+        heartbeat = "Fixture wake policy",
+        memory = "Fixture local memory",
+        independentPersona = false,
+    )
+
     @Test
     fun fullPromptStillIncludesRunGuidanceAndCurrentOpenVikingPersona() {
         val system = AgentPromptBuilder.buildSystemMessages(
@@ -47,6 +60,113 @@ class AgentPromptBuilderTest {
     }
 
     @Test
+    fun ordinaryPromptIgnoresAssistantFilesAcrossOpenVikingConfigurations() {
+        val config = modelConfig("", terminalTools = false, browserTools = false)
+        val remote = OpenVikingOpening.SystemPrompt(soul = "remote persona", identity = "remote identity")
+        val configurations = listOf(
+            true to remote,
+            true to remote.copy(soul = ""),
+            true to OpenVikingOpening.SystemPrompt(),
+            false to remote,
+        )
+        for ((enabled, prompt) in configurations) {
+            fun contents(state: AssistantStatePrompt) = AgentPromptBuilder.buildSystemMessages(
+                config = config,
+                skillContext = SkillContext.EMPTY,
+                memoryContext = AgentMemoryContext.DISABLED,
+                rootAvailable = false,
+                openVikingEnabled = enabled,
+                openVikingPrompt = prompt,
+                assistantState = state,
+            ).systemContents().joinToString("\n")
+
+            val ordinary = contents(populatedAssistantState)
+            assertEquals(contents(AssistantStatePrompt()), ordinary)
+            assertAssistantFilesAbsent(ordinary)
+            assertEquals(enabled && prompt.soul.isNotBlank(), ordinary.contains(remote.soul))
+            assertEquals(enabled && prompt.identity.isNotBlank(), ordinary.contains(remote.identity))
+        }
+    }
+
+    @Test
+    fun roleplayPromptIgnoresEvenIndependentAssistantFilesAndRemotePersona() {
+        val context = RoleplayRunContext(
+            characterId = "fixture",
+            card = CharacterCardCodec.create("Roleplay character"),
+            userName = "Roleplay user",
+            userDescription = "",
+            contextWindow = null,
+        )
+        val system = AgentPromptBuilder.buildSystemMessages(
+            config = modelConfig("", terminalTools = false, browserTools = false),
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED.copy(enabled = true, coreContent = "Read-only conversation memory"),
+            rootAvailable = false,
+            roleplayContext = context,
+            openVikingEnabled = true,
+            openVikingPrompt = OpenVikingOpening.SystemPrompt(soul = "remote persona", identity = "remote identity"),
+            assistantState = populatedAssistantState.copy(independentPersona = true),
+        ).systemContents().joinToString("\n")
+
+        assertTrue(system.contains("Roleplay character"))
+        assertTrue(system.contains("Read-only conversation memory"))
+        assertAssistantFilesAbsent(system)
+        assertFalse(system.contains("remote persona"))
+        assertFalse(system.contains("remote identity"))
+    }
+
+    @Test
+    fun ordinaryEditableSegmentsShowOpenVikingPersonaWithoutAssistantFiles() {
+        val config = modelConfig("", terminalTools = false, browserTools = false)
+        val prefix = AgentPromptBuilder.snapshotPrompt(
+            config = config,
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false,
+            executionContext = null,
+            deferredToolIndex = null,
+            openVikingPrompt = OpenVikingOpening.SystemPrompt(soul = "remote persona", identity = "remote identity"),
+            assistantState = AssistantStatePrompt(),
+        )
+        for (inputs in listOf(prefix, prefix.copy(assistantState = populatedAssistantState))) {
+            val segments = AgentPromptBuilder.editableSegments(
+                config = config,
+                memoryEnabled = false,
+                rootAvailable = false,
+                roleplay = false,
+                openVikingEnabled = true,
+                openVikingToolNames = AgentOpenVikingToolCatalog.reads,
+                prefix = inputs,
+            ).map { it.segment }
+
+            assertTrue(SystemPromptSegment.OPENVIKING_SOUL in segments)
+            assertTrue(SystemPromptSegment.OPENVIKING_IDENTITY in segments)
+            assertFalse(SystemPromptSegment.STATE_SOUL in segments)
+            assertFalse(SystemPromptSegment.STATE_USER in segments)
+            assertFalse(SystemPromptSegment.STATE_HEARTBEAT in segments)
+            assertFalse(SystemPromptSegment.MEMORY_SNAPSHOT in segments)
+        }
+    }
+
+    @Test
+    fun ordinaryRunDirectoryExposesBothAssistantStateToolsWithLocalMemoryDisabled() {
+        val tools = AgentToolDirectory.buildForRun(
+            config = modelConfig("", terminalTools = false, browserTools = false),
+            capabilities = AgentToolCapabilities(rootAvailable = false),
+            memoryEnabled = false,
+            openVikingTools = emptySet(),
+            additionalTools = JSONArray(),
+            recipeGroupsDeferred = false,
+            recipesEnabled = false,
+            stateToolAccess = AssistantStateToolAccess.WRITE,
+        )
+
+        val names = AgentToolDirectory.schemas(tools).keys
+        assertTrue("assistant_state_read" in names)
+        assertTrue("assistant_state_write" in names)
+    }
+
+    @Test
     fun assistantAndProactiveStateKeepsLocalFilesAndRemoteReadToolsWithoutRemotePersona() {
         val root = java.nio.file.Files.createTempDirectory("eta-assistant-prompt").toFile()
         try {
@@ -56,46 +176,46 @@ class AgentPromptBuilderTest {
                 AgentStateFile.MEMORY to "local memory snapshot")
             profile.forEach { (file, content) -> store.write(file, store.read(file).revision, content) }
             val modes = listOf(true to ProactiveTurnOrigin.HUMAN) +
-                ProactiveTurnOrigin.entries.filter { it.isProactive }.map { false to it } +
-                (false to ProactiveTurnOrigin.HUMAN)
+                ProactiveTurnOrigin.entries.filter { it.isProactive }.map { false to it }
             val tools = AgentOpenVikingToolCatalog.reads
+            val visible = AgentToolDirectory.schemas(AgentToolCatalog.build(
+                terminalTools = false, browserTools = false, openVikingTools = tools,
+                unattendedPatrol = true,
+            )).keys
+            assertTrue(visible.containsAll(tools))
             for ((main, origin) in modes) {
                 val independent = usesIndependentAssistantState(main, origin)
-                val prompt = AgentPromptBuilder.buildSystemMessages(modelConfig("", terminalTools = false, browserTools = false),
-                    SkillContext.EMPTY, AgentMemoryContext.DISABLED, false, openVikingEnabled = true,
-                    openVikingTools = tools, openVikingPrompt = OpenVikingOpening.SystemPrompt("remote persona", "remote identity"),
-                    assistantState = store.prompt(independent)).systemContents().joinToString("\n")
-                val visible = AgentToolDirectory.schemas(AgentToolCatalog.build(
-                    terminalTools = false, browserTools = false, openVikingTools = tools,
-                )).keys
-                assertTrue(visible.containsAll(tools))
-                assertTrue(prompt.contains("ov_search"))
-                if (independent) {
-                    profile.values.forEach { assertTrue(it, prompt.contains(it)) }
-                    assertFalse(prompt.contains("remote persona") || prompt.contains("remote identity"))
-                } else {
-                    assertTrue(prompt.contains("remote persona") && prompt.contains("remote identity"))
-                    assertFalse(prompt.contains("local persona") || prompt.contains("local wake rules"))
+                assertTrue(origin.name, independent)
+                for (includeMemory in listOf(true, false)) {
+                    val prompt = AgentPromptBuilder.buildSystemMessages(
+                        config = modelConfig("", terminalTools = false, browserTools = false),
+                        skillContext = SkillContext.EMPTY,
+                        memoryContext = AgentMemoryContext.DISABLED,
+                        rootAvailable = false,
+                        openVikingEnabled = true,
+                        openVikingTools = tools,
+                        openVikingPrompt = OpenVikingOpening.SystemPrompt("remote persona", "remote identity"),
+                        assistantState = store.prompt(includeHeartbeat = independent, includeLocalMemory = includeMemory),
+                    ).systemContents().joinToString("\n")
+
+                    assertTrue(prompt.contains("ov_read"))
+                    assertTrue(prompt.contains("ov_search"))
+                    assertFalse(prompt.contains("remote persona"))
+                    assertFalse(prompt.contains("remote identity"))
+                    for ((file, body) in profile) {
+                        val expected = includeMemory || file != AgentStateFile.MEMORY
+                        assertEquals(file.fileName, expected, prompt.contains(file.fileName))
+                        assertEquals(file.fileName, expected, prompt.contains(body))
+                    }
                 }
             }
-            val withoutLocalMemory = AgentPromptBuilder.buildSystemMessages(
-                modelConfig("", terminalTools = false, browserTools = false),
-                SkillContext.EMPTY, AgentMemoryContext.DISABLED, false, openVikingEnabled = true,
-                openVikingTools = tools, assistantState = store.prompt(true, includeLocalMemory = false),
-            ).systemContents().joinToString("\n")
-            val localFiles = AgentStateFile.entries.filterNot { it == AgentStateFile.MEMORY }
-            localFiles.forEach { file ->
-                assertTrue(file.fileName, withoutLocalMemory.contains(file.fileName))
-                assertTrue(file.fileName, withoutLocalMemory.contains(profile.getValue(file)))
-            }
-            assertFalse(withoutLocalMemory.contains(AgentStateFile.MEMORY.fileName))
-            assertFalse(withoutLocalMemory.contains(profile.getValue(AgentStateFile.MEMORY)))
 
             AgentStateFile.entries.forEach { file -> store.write(file, store.read(file).revision, "") }
             val blankState = AgentPromptBuilder.buildSystemMessages(
                 modelConfig("", terminalTools = false, browserTools = false),
                 SkillContext.EMPTY, AgentMemoryContext.DISABLED, false, assistantState = store.prompt(true),
             ).systemContents().joinToString("\n")
+            val localFiles = AgentStateFile.entries.filterNot { it == AgentStateFile.MEMORY }
             localFiles.forEach { assertTrue(it.fileName, blankState.contains(it.fileName)) }
             assertFalse(blankState.contains(AgentStateFile.MEMORY.fileName))
         } finally { root.deleteRecursively() }
@@ -103,18 +223,19 @@ class AgentPromptBuilderTest {
 
     @Test
     fun activeCustomizationEmitsEachAssistantStateFileExactlyOnce() {
+        val staleOverride = "Stale global state-file override"
         val customization = PromptCustomization(
             enabled = true,
-            segmentOverrides = mapOf("base" to "Customized base prompt"),
+            segmentOverrides = mapOf(
+                SystemPromptSegment.BASE.id to "Customized base prompt",
+                SystemPromptSegment.STATE_SOUL.id to staleOverride,
+                SystemPromptSegment.STATE_USER.id to staleOverride,
+                SystemPromptSegment.STATE_HEARTBEAT.id to staleOverride,
+                SystemPromptSegment.MEMORY_SNAPSHOT.id to staleOverride,
+            ),
         )
         assertTrue(customization.active)
-        val assistantState = AssistantStatePrompt(
-            soul = "Fixture assistant persona",
-            user = "Fixture user preferences",
-            heartbeat = "Fixture wake policy",
-            memory = "Fixture local memory",
-            independentPersona = true,
-        )
+        val assistantState = populatedAssistantState.copy(independentPersona = true)
         val system = AgentPromptBuilder.buildSystemMessages(
             config = modelConfig("Provider default", terminalTools = false, browserTools = false),
             skillContext = SkillContext.EMPTY,
@@ -134,6 +255,7 @@ class AgentPromptBuilderTest {
 
         assertTrue(system.contains("Customized base prompt"))
         assertFalse(system.contains("Fixture conversation memory pin"))
+        assertFalse(system.contains(staleOverride))
         val expected = mapOf(
             AgentStateFile.SOUL to assistantState.soul,
             AgentStateFile.USER to assistantState.user,
@@ -165,10 +287,12 @@ class AgentPromptBuilderTest {
 
         val interactive = resolveRuntimeTurnOrigin(null, sessionMode = null, isJobNotice = false)
         assertEquals(ProactiveTurnOrigin.HUMAN, interactive)
+        assertFalse(usesIndependentAssistantState(personalAssistant = false, origin = interactive))
         assertTrue(usesIndependentAssistantState(personalAssistant = true, origin = interactive))
         val jobNotice = resolveRuntimeTurnOrigin(null, sessionMode = null, isJobNotice = true)
         assertEquals(ProactiveTurnOrigin.BACKGROUND_JOB, jobNotice)
         assertFalse(usesIndependentAssistantState(personalAssistant = false, origin = jobNotice))
+        assertTrue(usesIndependentAssistantState(personalAssistant = true, origin = jobNotice))
     }
 
     @Test
@@ -410,6 +534,7 @@ class AgentPromptBuilderTest {
                 headingIndex = "# 核心记忆\n# 项目",
                 coreBudgetChars = 8_000,
             ),
+            assistantState = populatedAssistantState,
         )
 
         val memory = messages.systemContents().single { it.contains("<memory_core>") }
@@ -417,7 +542,18 @@ class AgentPromptBuilderTest {
         assertTrue(memory.contains("当前用户消息和更高优先级指令始终优先"))
         assertTrue(memory.contains("revision=${"b".repeat(64)}"))
         assertTrue(memory.contains("用户以前偏好中文"))
+        assertAssistantFilesAbsent(messages.systemContents().joinToString("\n"))
         assertEquals("现在改用英文回答", messages.getJSONObject(messages.length() - 1).getString("content"))
+    }
+
+    private fun assertAssistantFilesAbsent(system: String) {
+        for (file in AgentStateFile.entries) {
+            assertFalse(file.fileName, system.contains(file.fileName))
+        }
+        val state = populatedAssistantState
+        for (body in listOfNotNull(state.soul, state.user, state.heartbeat, state.memory)) {
+            assertFalse(body, system.contains(body))
+        }
     }
 
     private fun modelConfig(

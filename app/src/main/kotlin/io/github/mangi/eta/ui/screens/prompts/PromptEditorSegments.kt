@@ -2,7 +2,6 @@ package io.github.mangi.eta.ui.screens.prompts
 
 import io.github.mangi.eta.agent.model.catalog.AssistantStateToolAccess
 import io.github.mangi.eta.data.repository.AssistantStatePrompt
-import io.github.mangi.eta.data.repository.AgentStateFilesRepository
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -169,8 +168,7 @@ private suspend fun loadEnvironment(context: Context, roleplay: Boolean): List<S
         } else null,
         deferredToolIndex = progressive?.indexMessage(),
         openVikingPrompt = openVikingPrompt,
-        assistantState = if (roleplay) AssistantStatePrompt()
-            else AgentStateFilesRepository.prompt(includeHeartbeat = true),
+        assistantState = AssistantStatePrompt(),
     )
     return AgentPromptBuilder.editableSegments(
         config = config,

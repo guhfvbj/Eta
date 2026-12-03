@@ -79,7 +79,8 @@ internal object AgentPromptBuilder {
         assistantState: AssistantStatePrompt = AssistantStatePrompt(),
     ): JSONArray = buildLocalSystemMessages(
         config, skillContext, memoryContext, rootAvailable, roleplayContext, executionContext,
-        extraSystemContext, openVikingEnabled, deferredToolIndex, customization, assistantState.independentPersona,
+        extraSystemContext, openVikingEnabled, deferredToolIndex, customization,
+        independentState = roleplayContext == null && assistantState.independentPersona,
     ).also { messages ->
         if (roleplayContext == null) appendStateAndRemoteMemory(
             messages, assistantState, openVikingEnabled, openVikingTools, openVikingPrompt, customization,
@@ -155,23 +156,12 @@ internal object AgentPromptBuilder {
         messages: JSONArray, state: AssistantStatePrompt, openVikingEnabled: Boolean, tools: Set<String>,
         remote: OpenVikingOpening.SystemPrompt, customization: PromptCustomization,
     ) {
-        val prompt = if (state.independentPersona) OpenVikingOpening.SystemPrompt() else remote
-        appendAssistantState(messages, state, openVikingEnabled && hasRemoteSoul(prompt, customization), customization)
+        val prompt = if (state.independentPersona) {
+            val stateCustomization = PromptCustomization()
+            stateSegments(state).forEach { messages.appendSegment(it, stateCustomization) }
+            OpenVikingOpening.SystemPrompt()
+        } else remote
         if (openVikingEnabled) appendOpenVikingSystemMessages(messages, tools, prompt, customization)
-    }
-
-    private fun hasRemoteSoul(prompt: OpenVikingOpening.SystemPrompt, customization: PromptCustomization): Boolean =
-        prompt.soul.isNotBlank() && customization.overrideFor(OPENVIKING_SOUL)?.isBlank() != true
-
-    fun appendAssistantState(
-        messages: JSONArray,
-        state: AssistantStatePrompt,
-        remoteSoulPresent: Boolean,
-        customization: PromptCustomization,
-    ) {
-        stateSegments(state, remoteSoulPresent).forEach {
-            messages.appendSegment(it, if (state.independentPersona) PromptCustomization() else customization)
-        }
     }
 
     fun appendOpenVikingSystemMessages(
@@ -234,7 +224,7 @@ internal object AgentPromptBuilder {
             .filterNot { state.independentPersona && !roleplay && it.segment == MEMORY_SNAPSHOT })
         if (!roleplay) {
             val remote = if (state.independentPersona) OpenVikingOpening.SystemPrompt() else prefix.openVikingPrompt
-            addAll(stateSegments(state, openVikingEnabled && remote.soul.isNotBlank()))
+            addAll(stateSegments(state))
             if (openVikingEnabled) addAll(openVikingSegments(openVikingToolNames, remote))
         }
     }
@@ -275,15 +265,16 @@ internal object AgentPromptBuilder {
         prefix.deferredToolIndex?.takeIf(String::isNotBlank)?.let { addSegment(DEFERRED_TOOLS, it) }
     }
 
-    private fun stateSegments(state: AssistantStatePrompt, remoteSoulPresent: Boolean): List<SystemPromptDefault> = buildList {
-        if (!remoteSoulPresent) state.soul?.takeIf { state.independentPersona || it.isNotBlank() }?.let {
+    private fun stateSegments(state: AssistantStatePrompt): List<SystemPromptDefault> = buildList {
+        if (!state.independentPersona) return@buildList
+        state.soul?.let {
             add(SystemPromptDefault(STATE_SOUL, "SOUL.md · 助理人格\n$it"))
         }
-        state.user?.takeIf { state.independentPersona || it.isNotBlank() }?.let {
+        state.user?.let {
             add(SystemPromptDefault(STATE_USER, "USER.md · 用户资料与偏好\n$it"))
         }
         state.memory?.let { add(SystemPromptDefault(MEMORY_SNAPSHOT, "MEMORY.md · 本地记忆\n$it")) }
-        state.heartbeat?.takeIf { state.independentPersona || it.isNotBlank() }?.let {
+        state.heartbeat?.let {
             add(SystemPromptDefault(STATE_HEARTBEAT, "HEARTBEAT.md · 助理唤醒规则\n$it"))
         }
     }

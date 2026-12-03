@@ -283,13 +283,15 @@ internal class AgentRuntimeRunExecutor(
             val allowStateWrites = roleplayContext == null && !unattendedCheck
             val recipesEnabled = (!unattendedCheck || readOnlyFileTools) &&
                 recipesEnabledForRun(scheduledRunContext, roleplay = roleplayContext != null)
-            val assistantState = if (roleplayContext != null) AssistantStatePrompt() else runCatching {
-                AgentStateFilesRepository.prompt(independentAssistantState, includeLocalMemory = includeLocalMemory)
-            }.getOrElse { failure ->
-                AndroidAgentLogger.warn("Assistant state unavailable: type=${failure.safeLogType()}")
-                AssistantStatePrompt()
-            }
-            val proactiveGuidance = if (personalAssistant || origin.isProactive) runBlocking {
+            val assistantState = if (roleplayContext == null && independentAssistantState) {
+                runCatching {
+                    AgentStateFilesRepository.prompt(includeHeartbeat = true, includeLocalMemory = includeLocalMemory)
+                }.getOrElse { failure ->
+                    AndroidAgentLogger.warn("Assistant state unavailable: type=${failure.safeLogType()}")
+                    AssistantStatePrompt()
+                }
+            } else AssistantStatePrompt()
+            val proactiveGuidance = if (roleplayContext == null && (personalAssistant || origin.isProactive)) runBlocking {
                 ProactivePromptBuilder.guidance(appContext, origin, request.proactiveSourceId,
                     includeMemoryExcerpt = !assistantState.independentPersona && !memoryContext.enabled && remoteMemory == null,
                     stage = request.proactiveStage.takeIf { stagedPatrol } ?: ProactiveReviewStage.DIRECT,

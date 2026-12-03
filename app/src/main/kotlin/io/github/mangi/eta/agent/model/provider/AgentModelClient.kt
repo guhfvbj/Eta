@@ -180,6 +180,7 @@ internal object AgentModelClient {
         config.validate()
         val initialCapabilities = capabilitiesProvider()
         val freezePrefix = roleplayContext == null && !rewriteReply
+        val independentAssistantState = roleplayContext == null && assistantState.independentPersona
         val progressiveMode = toolLoadingMode != Prefs.Keys.TOOL_LOADING_MODE_OFF && !rewriteReply
         val allowRecipes = recipesEnabled && roleplayContext == null && !rewriteReply
         fun recipeSnapshot(capabilities: AgentToolCapabilities) =
@@ -218,7 +219,7 @@ internal object AgentModelClient {
         val historyGroups = if (progressiveMode) mcpGroups + recipes.deferredGroups() else emptyList()
         val prefixInputs = JSONArray(additionalTools.toString()).apply {
             if (promptCustomization.active) put(promptCustomization.revision)
-            if (assistantState.independentPersona) put("assistant-state")
+            if (independentAssistantState) put("assistant-state")
             if (stateToolAccess != AssistantStateToolAccess.NONE) put(stateToolAccess.name)
             if (!progressiveMode || !mcpDeferred) put(mcpTools)
             put(JSONArray(dynamicGroups.map { group ->
@@ -283,7 +284,7 @@ internal object AgentModelClient {
         fun localSystemMessages(rootAvailable: Boolean): JSONArray = AgentPromptBuilder.buildLocalSystemMessages(
             config, skillContext, memoryContext, rootAvailable, roleplayContext, executionContext,
             extraSystemContext, useOpenVikingPrompt, projection?.indexMessage(), promptCustomization,
-            independentState = assistantState.independentPersona,
+            independentState = independentAssistantState,
         )
 
         // 状态文件和远程人格都是后缀，编辑文件时不回收已保存的稳定系统段。

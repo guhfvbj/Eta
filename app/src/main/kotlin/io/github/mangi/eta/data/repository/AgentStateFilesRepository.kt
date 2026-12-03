@@ -80,14 +80,17 @@ internal class AgentStateFilesStore(
 
     fun reset(file: AgentStateFile, revision: String): AgentStateWriteResult = write(file, revision, default(file))
 
-    fun prompt(includeHeartbeat: Boolean, includeLocalMemory: Boolean = true): AssistantStatePrompt = AssistantStatePrompt(
-        soul = soulFragment(read(AgentStateFile.SOUL).content) ?: "".takeIf { includeHeartbeat },
-        user = read(AgentStateFile.USER).content.trim().take(4000).takeIf { includeHeartbeat || it.isNotBlank() },
-        heartbeat = if (includeHeartbeat) read(AgentStateFile.HEARTBEAT).content.trim().take(6000) else null,
-        memory = if (includeHeartbeat && includeLocalMemory)
-            read(AgentStateFile.MEMORY).content.trim().take(4000).takeIf(String::isNotBlank) else null,
-        independentPersona = includeHeartbeat,
-    )
+    fun prompt(includeHeartbeat: Boolean, includeLocalMemory: Boolean = true): AssistantStatePrompt {
+        if (!includeHeartbeat) return AssistantStatePrompt()
+        return AssistantStatePrompt(
+            soul = soulFragment(read(AgentStateFile.SOUL).content).orEmpty(),
+            user = read(AgentStateFile.USER).content.trim().take(4000),
+            heartbeat = read(AgentStateFile.HEARTBEAT).content.trim().take(6000),
+            memory = if (includeLocalMemory)
+                read(AgentStateFile.MEMORY).content.trim().take(4000).takeIf(String::isNotBlank) else null,
+            independentPersona = true,
+        )
+    }
 
     private fun readLocal(file: AgentStateFile): AgentStateSnapshot {
         val path = directory.resolve(file.fileName)
