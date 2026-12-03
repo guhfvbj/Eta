@@ -36,11 +36,12 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal fun assistantStateFiles(openVikingEnabled: Boolean): List<AgentStateFile> =
-    listOfNotNull(AgentStateFile.HEARTBEAT, AgentStateFile.SOUL, AgentStateFile.USER,
+    listOfNotNull(AgentStateFile.SYSTEM, AgentStateFile.HEARTBEAT, AgentStateFile.SOUL, AgentStateFile.USER,
         AgentStateFile.MEMORY.takeUnless { openVikingEnabled })
 
 @StringRes
 internal fun stateFileDescription(file: AgentStateFile): Int = when (file) {
+    AgentStateFile.SYSTEM -> R.string.assistant_state_system
     AgentStateFile.HEARTBEAT -> R.string.assistant_state_heartbeat
     AgentStateFile.SOUL -> R.string.assistant_state_soul
     AgentStateFile.USER -> R.string.assistant_state_user

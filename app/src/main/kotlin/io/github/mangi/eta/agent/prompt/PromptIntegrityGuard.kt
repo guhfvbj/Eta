@@ -165,7 +165,7 @@ internal object PromptIntegrityGuard {
         val omitted = snapshot.optJSONArray("omitted_system_segments")
         val omittedIds = if (omitted == null) emptySet()
             else (0 until omitted.length()).map(omitted::getString).toSet()
-        if (byId.keys.all(String::isBlank) && omittedIds.isEmpty()) {
+        if (byId.keys.all(String::isBlank) && omitted == null) {
             if (customization.overrideFor(SystemPromptSegment.CORE) != null) return emptyList()
             val sample = segments.joinToString("") { it.optString("text") }
             return promptAnchors.values.flatten().filterNot(sample::contains)

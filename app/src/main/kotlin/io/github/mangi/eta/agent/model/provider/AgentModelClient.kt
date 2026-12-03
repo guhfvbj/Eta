@@ -181,6 +181,7 @@ internal object AgentModelClient {
         val initialCapabilities = capabilitiesProvider()
         val freezePrefix = roleplayContext == null && !rewriteReply
         val independentAssistantState = roleplayContext == null && assistantState.independentPersona
+        val effectiveCustomization = if (assistantState.independentPersona) PromptCustomization() else promptCustomization
         val progressiveMode = toolLoadingMode != Prefs.Keys.TOOL_LOADING_MODE_OFF && !rewriteReply
         val allowRecipes = recipesEnabled && roleplayContext == null && !rewriteReply
         fun recipeSnapshot(capabilities: AgentToolCapabilities) =
@@ -218,8 +219,9 @@ internal object AgentModelClient {
         val dynamicGroups = deferredGroups()
         val historyGroups = if (progressiveMode) mcpGroups + recipes.deferredGroups() else emptyList()
         val prefixInputs = JSONArray(additionalTools.toString()).apply {
-            if (promptCustomization.active) put(promptCustomization.revision)
+            if (effectiveCustomization.active) put(effectiveCustomization.revision)
             if (independentAssistantState) put("assistant-state")
+            if (progressiveMode) put("deferred-tool-manuals")
             if (stateToolAccess != AssistantStateToolAccess.NONE) put(stateToolAccess.name)
             if (!progressiveMode || !mcpDeferred) put(mcpTools)
             put(JSONArray(dynamicGroups.map { group ->
@@ -267,6 +269,14 @@ internal object AgentModelClient {
             nativeGroups = nativeGroups,
             initialOpened = initialOpened,
             toolAliasGroups = mcpGroups,
+            usageProvider = { id ->
+                val terminal = id == AgentToolGroups.TERMINAL_GROUP.id
+                val rootAvailable = terminal && capabilitiesProvider().rootAvailable
+                AgentToolGroups.groupUsage(
+                    id, rootAvailable, executionContext?.takeIf { terminal }?.description(rootAvailable),
+                    config.usesHostedWebSearch, effectiveCustomization,
+                )
+            },
             liveRecipeSchema = if (allowRecipes) {
                 { name ->
                     recipeSnapshot(capabilitiesProvider()).schema(name)?.let { schema ->
@@ -283,14 +293,15 @@ internal object AgentModelClient {
             ?: OpenVikingOpening.SystemPrompt()
         fun localSystemMessages(rootAvailable: Boolean): JSONArray = AgentPromptBuilder.buildLocalSystemMessages(
             config, skillContext, memoryContext, rootAvailable, roleplayContext, executionContext,
-            extraSystemContext, useOpenVikingPrompt, projection?.indexMessage(), promptCustomization,
+            extraSystemContext, useOpenVikingPrompt, projection?.indexMessage(), effectiveCustomization,
             independentState = independentAssistantState,
+            deferredGroupIds = projection?.deferredGroupIds().orEmpty(),
         )
 
         // 状态文件和远程人格都是后缀，编辑文件时不回收已保存的稳定系统段。
         fun appendRemotePrompt(messages: JSONArray) {
             if (roleplayContext == null) AgentPromptBuilder.appendStateAndRemoteMemory(
-                messages, assistantState, useOpenVikingPrompt, activeOpenVikingTools, openVikingPrompt, promptCustomization,
+                messages, assistantState, useOpenVikingPrompt, activeOpenVikingTools, openVikingPrompt, effectiveCustomization,
             )
             if (assistantTurnGuidance.isNotBlank()) messages.put(
                 JSONObject().put("role", "system").put("content", assistantTurnGuidance),
@@ -457,12 +468,16 @@ internal object AgentModelClient {
             purpose = if (rewriteReply) ProviderRequestPurpose.REPLY_REWRITE else ProviderRequestPurpose.CHAT,
             roleplayContext = roleplayContext,
             initialSupplementIndex = initialSupplementIndex,
-            omittedSystemSegments = promptCustomization.takeIf { it.active }?.let { edits ->
-                val blank = edits.segmentOverrides.filterValues(String::isBlank).keys
-                if (edits.overrideFor(SystemPromptSegment.FULL) == null) blank
-                else blank + SystemPromptSegment.entries.filterNot {
+            omittedSystemSegments = {
+                val deferred = projection?.deferredGroupIds().orEmpty()
+                    .flatMap(AgentToolGroups::manualSegments).map { it.id }
+                val blank = effectiveCustomization.takeIf { it.active }
+                    ?.segmentOverrides?.filterValues(String::isBlank)?.keys.orEmpty()
+                val replaced = if (effectiveCustomization.overrideFor(SystemPromptSegment.FULL) == null) emptyList()
+                else SystemPromptSegment.entries.filterNot {
                     it == SystemPromptSegment.FULL || it.remotePersona || it.assistantState
                 }.map { it.id }
+                (blank + deferred + replaced).takeIf { it.isNotEmpty() || assistantState.independentPersona }
             },
             toolsForRound = ::toolsForRound,
         )

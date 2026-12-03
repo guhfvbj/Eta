@@ -6,6 +6,7 @@ import io.github.mangi.eta.agent.model.catalog.AgentToolDirectory
 import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolGroups
 import io.github.mangi.eta.agent.model.catalog.AgentToolSearchCatalog
+import io.github.mangi.eta.agent.model.catalog.AssistantStateToolAccess
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.model.provider.AgentProviderClient
 import io.github.mangi.eta.agent.model.provider.EndpointKind
@@ -17,18 +18,25 @@ import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog
 import io.github.mangi.eta.agent.mcp.McpRunSnapshot
 import io.github.mangi.eta.agent.mcp.McpRunTool
+import io.github.mangi.eta.agent.prompt.AgentRequestSnapshot
+import io.github.mangi.eta.agent.prompt.PromptCustomization
+import io.github.mangi.eta.agent.prompt.PromptIntegrityGuard
 import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
+import io.github.mangi.eta.agent.terminal.TerminalEnvironment
+import io.github.mangi.eta.agent.terminal.TerminalExecutionContext
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import io.github.mangi.eta.agent.tool.RecipeRunSnapshot
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
+import io.github.mangi.eta.data.model.OpenAiEndpointMode
 import io.github.mangi.eta.data.model.ToolRecipe
 import io.github.mangi.eta.data.model.ToolRecipeConstants
 import io.github.mangi.eta.data.model.ToolRecipeStep
 import io.github.mangi.eta.data.repository.AgentToolRecipeRepository
+import io.github.mangi.eta.data.repository.AssistantStatePrompt
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -54,6 +62,7 @@ class AgentToolGroupsTest {
             skillGitHubInstall = true, memoryTools = true, memoryWritable = true, localWebSearch = true,
             capabilities = AgentToolCapabilities(rootAvailable = true, lsposedAvailable = true),
             openVikingTools = AgentOpenVikingToolCatalog.names, additionalTools = additional, disabledTools = emptySet(),
+            stateToolAccess = AssistantStateToolAccess.WRITE,
         )
         val members = AgentToolGroups.groups.flatMap { it.toolNames }
         val names = AgentToolDirectory.schemas(schemas).keys
@@ -139,11 +148,139 @@ class AgentToolGroupsTest {
             toolLoadingMode = "search", provider = provider { request ->
                 val names = AgentToolDirectory.schemas(request.tools).keys
                 assertTrue("read_file" in names)
+                assertTrue(systemMessages(request).toString().contains("Eta 内置文件与终端工具"))
                 assertFalse("tap" in names)
                 assertTrue(AgentToolGroups.predictFromText("shell and browser") { it == "web" } == setOf("web"))
                 response()
             },
         )
+    }
+
+    @Test
+    fun newFileAndCodeKeywordsPrefetchTerminalWithoutMatchingUnrelatedWords() {
+        val keywords = listOf(
+            "读取", "读文件", "日志", "配置", "路径", "源码", "仓库", "查看文件",
+            "git", "python", "node", "json", "yaml", "xml", "log", "config", "path", "file",
+            "read", "repo", "code", "diff",
+        )
+        for (keyword in keywords) {
+            assertEquals(keyword, setOf("terminal"), AgentToolGroups.predictFromText(keyword) { true })
+        }
+        for (prompt in listOf("hello", "Use the integration", "already in the profile catalog", "spread")) {
+            assertTrue(prompt, AgentToolGroups.predictFromText(prompt) { true }.isEmpty())
+        }
+        assertEquals(setOf("device_state"), AgentToolGroups.predictFromText("logcat") { true })
+        assertTrue(AgentToolGroups.predictFromText("查看源码路径") { it == "web" }.isEmpty())
+    }
+
+    @Test
+    fun deferredGroupsDeliverFullManualsAndTerminalUsageReflectsRefreshedRoot() {
+        var rootAvailable = false
+        var round = 0
+        val local = config.copy(
+            terminalTools = true, browserTools = true,
+            hostedWebSearchEnabled = true, openAiEndpointMode = OpenAiEndpointMode.RESPONSES,
+        )
+        val result = AgentModelClient.complete(
+            local, "hello",
+            AgentModelClient.ToolExecutor { call ->
+                assertEquals("terminal", call.name)
+                assertEquals("check_root", JSONObject(call.argumentsJson).getString("action"))
+                rootAvailable = true
+                AgentModelClient.ToolResult("""{"ok":true}""")
+            },
+            capabilitiesProvider = { AgentToolCapabilities(rootAvailable = rootAvailable) },
+            executionContext = TerminalExecutionContext(TerminalEnvironment.DEBIAN, null, "/eta/discovery fixture"),
+            promptCustomization = PromptCustomization(),
+            toolLoadingMode = Prefs.Keys.TOOL_LOADING_MODE_SEARCH,
+            provider = provider { request ->
+                val system = systemMessages(request).toString()
+                assertTrue(system.contains("网页搜索使用当前 Provider 托管的 web_search"))
+                for (manual in listOf("observe_screen", "read_file", "/eta/discovery fixture", "fetch_url")) {
+                    assertFalse(manual, system.contains(manual))
+                }
+                val native = AgentToolDirectory.schemas(request.tools).keys
+                assertTrue(native.intersect(setOf("observe_screen", "read_file", "terminal", "fetch_url")).isEmpty())
+                assertEquals(setOf("gui_screen", "terminal", "terminal_env", "web"), request.omittedSystemSegments)
+                val snapshot = AgentRequestSnapshot.encode(request, 1L)
+                assertTrue(PromptIntegrityGuard.missingPromptAnchors(snapshot, PromptCustomization()).isEmpty())
+                assertTrue(PromptIntegrityGuard.missingPromptAnchors(
+                    snapshot.also { it.remove("omitted_system_segments") }, PromptCustomization(),
+                ).isNotEmpty())
+                when (++round) {
+                    1 -> response(AgentToolGroupCatalog.USE_GROUP, """{"group":"terminal"}""")
+                    2 -> {
+                        val usage = receipt(request).getString("usage")
+                        assertTrue(usage.contains("Root 授权尚未确认"))
+                        assertTrue(usage.contains("environment=android，identity=user"))
+                        assertTrue(usage.contains("/eta/discovery fixture"))
+                        assertTrue(usage.contains("read_file 单次最多 51200 字节"))
+                        response(AgentToolGroupCatalog.CALL, """{"name":"terminal","arguments":{"action":"check_root"}}""")
+                    }
+                    3 -> response(AgentToolSearchCatalog.SEARCH, """{"query":"select:observe_screen,fetch_url,read_file"}""")
+                    else -> {
+                        val usage = receipt(request).getJSONObject("usage")
+                        assertTrue(usage.getString("terminal").contains("Root 授权已确认"))
+                        assertTrue(usage.getString("terminal").contains("environment=android，identity=root"))
+                        assertTrue(usage.getString("screen").contains("禁止把新截图与旧节点混用"))
+                        assertTrue(usage.getString("web").contains("需要补充读取托管搜索的来源页面时使用 fetch_url"))
+                        assertFalse(usage.getString("web").contains("使用本地 web_search"))
+                        response()
+                    }
+                }
+            },
+        )
+        assertEquals("done", result.content)
+        assertEquals(4, round)
+    }
+
+    @Test
+    fun discoveryUsesGlobalOverridesOnlyInOrdinaryConversations() {
+        for (independent in listOf(false, true)) {
+            val manuals = mapOf(
+                "gui_screen" to "Edited screen instructions", "terminal" to "Edited terminal instructions",
+                "terminal_env" to " ", "web" to "",
+            )
+            val edits = if (independent) {
+                manuals + mapOf("full" to "Global full replacement", "openviking" to "Edited remote rules")
+            } else manuals
+            var round = 0
+            AgentModelClient.complete(
+                config.copy(terminalTools = true, browserTools = true), "hello",
+                AgentModelClient.ToolExecutor { error("Discovery must stay local") },
+                executionContext = TerminalExecutionContext(TerminalEnvironment.DEBIAN, null, "/eta/discovery fixture"),
+                promptCustomization = PromptCustomization(true, edits),
+                assistantState = AssistantStatePrompt(independentPersona = independent, system = "Assistant system instructions"),
+                openVikingEnabled = true, openVikingToolNames = AgentOpenVikingToolCatalog.reads,
+                toolLoadingMode = Prefs.Keys.TOOL_LOADING_MODE_SEARCH,
+                provider = provider { request ->
+                    val system = systemMessages(request).toString()
+                    assertEquals(independent, system.contains("Assistant system instructions"))
+                    for (edit in edits.values.filter(String::isNotBlank)) assertFalse(edit, system.contains(edit))
+                    when (++round) {
+                        1 -> response(AgentToolGroupCatalog.USE_GROUP, """{"group":"terminal"}""")
+                        2 -> {
+                            val usage = receipt(request).getString("usage")
+                            if (independent) assertTrue(usage.contains("/eta/discovery fixture"))
+                            else assertEquals("Edited terminal instructions", usage)
+                            response(AgentToolSearchCatalog.SEARCH, """{"query":"select:observe_screen,fetch_url"}""")
+                        }
+                        else -> {
+                            val usage = receipt(request).getJSONObject("usage")
+                            if (independent) {
+                                assertTrue(usage.getString("screen").contains("observe_screen"))
+                                assertTrue(usage.getString("web").contains("fetch_url"))
+                            } else {
+                                assertEquals("Edited screen instructions", usage.getString("screen"))
+                                assertFalse(usage.has("web"))
+                            }
+                            response()
+                        }
+                    }
+                },
+            )
+            assertEquals(3, round)
+        }
     }
 
     @Test
@@ -365,6 +502,9 @@ class AgentToolGroupsTest {
 
     private fun systemMessages(request: ProviderRequest) =
         (0 until request.messages.length()).map(request.messages::getJSONObject).filter { it.optString("role") == "system" }
+
+    private fun receipt(request: ProviderRequest) =
+        JSONObject(request.messages.getJSONObject(request.messages.length() - 1).getString("content"))
 
     private val config = AgentModelClient.ModelConfig(
         baseUrl = "https://example.invalid/v1", apiKey = "fixture", model = "fixture",

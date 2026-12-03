@@ -59,7 +59,7 @@ internal object PromptPresetRepository {
         current: PromptCustomization,
         preset: PromptPreset,
         now: Long = System.currentTimeMillis(),
-    ): PromptCustomization = current.edit(
+    ): PromptCustomization = current.applyPreset(
         enabled = preset.enabled,
         segmentOverrides = preset.segmentOverrides,
         now = now,

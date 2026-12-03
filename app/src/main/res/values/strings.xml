@@ -1836,7 +1836,8 @@
   <string name="prompt_integrity_summary_none">No scan results yet</string>
   <string name="prompt_integrity_title">Prompt integrity</string>
   <string name="prompt_integrity_warning">Suspicious items detected</string>
-  <string name="prompt_preset_applied">Applied %1$s · v%2$d</string>
+  <string name="prompt_preset_applied">Applied %1$s</string>
+  <string name="prompt_preset_applied_unnamed">Applied preset</string>
   <string name="prompt_preset_apply">Apply preset</string>
   <string name="prompt_preset_apply_here">Apply to current configuration</string>
   <string name="prompt_preset_apply_here_hint">Use this draft system prompt in later requests</string>
@@ -2045,6 +2046,7 @@
     <string name="assistant_run_unavailable">The task could not start. Check whether the assistant is enabled or already busy.</string>
     <string name="assistant_save_error">The changes could not be saved.</string>
     <string name="assistant_load_error">Could not load the data.</string>
+    <string name="assistant_state_system">Custom system instructions for Personal Assistant</string>
     <string name="assistant_state_soul">Assistant name, voice, and style</string>
     <string name="assistant_state_user">User profile and preferences</string>
     <string name="assistant_state_memory">Persistent conversation memory</string>
@@ -2056,6 +2058,7 @@
     <string name="assistant_state_reset">Restore default</string>
     <string name="assistant_state_reset_summary">Replace the saved contents of %1$s with the default?</string>
     <string name="assistant_state_counts">%1$d characters · %2$d of %3$d bytes</string>
+    <string name="assistant_state_system_limit">SYSTEM.md allows up to %1$d characters.</string>
     <string name="assistant_state_soul_limit">SOUL.md allows up to %1$d characters.</string>
     <string name="assistant_schedule_overview">Live schedule</string>
     <string name="assistant_goal_new">New goal</string>

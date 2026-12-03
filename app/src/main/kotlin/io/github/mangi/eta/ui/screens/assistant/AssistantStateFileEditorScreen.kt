@@ -86,8 +86,13 @@ internal fun AssistantStateFileEditorScreen(fileName: String, onBack: () -> Unit
     }
 
     val byteSize = remember(draft) { draft.toByteArray(Charsets.UTF_8).size }
+    val charLimit = when (file) {
+        AgentStateFile.SYSTEM -> AgentStateFilesStore.MAX_SYSTEM_CHARS
+        AgentStateFile.SOUL -> AgentStateFilesStore.MAX_SOUL_CHARS
+        else -> null
+    }
     val withinLimits = byteSize <= AgentStateFilesStore.MAX_BYTES &&
-        (file != AgentStateFile.SOUL || draft.length <= AgentStateFilesStore.MAX_SOUL_CHARS)
+        (charLimit == null || draft.length <= charLimit)
     ScaffoldPage(
         title = file?.fileName ?: stringResource(R.string.route_assistant_state_file_editor),
         onBack = onBack,
@@ -110,8 +115,10 @@ internal fun AssistantStateFileEditorScreen(fileName: String, onBack: () -> Unit
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 10, maxHeightInLines = 22),
                             modifier = Modifier.fillMaxWidth())
                         AssistantMetadata(stringResource(R.string.assistant_state_counts, draft.length, byteSize, AgentStateFilesStore.MAX_BYTES))
-                        if (file == AgentStateFile.SOUL) AssistantMetadata(stringResource(
-                            R.string.assistant_state_soul_limit, AgentStateFilesStore.MAX_SOUL_CHARS))
+                        if (charLimit != null) AssistantMetadata(stringResource(
+                            if (file == AgentStateFile.SYSTEM) R.string.assistant_state_system_limit
+                            else R.string.assistant_state_soul_limit, charLimit,
+                        ))
                         if (conflict) Text(stringResource(R.string.assistant_state_conflict), color = MiuixTheme.colorScheme.error)
                     }
                     if (file != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(

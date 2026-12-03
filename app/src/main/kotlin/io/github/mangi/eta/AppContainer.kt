@@ -82,7 +82,7 @@ internal class AppContainer(
         applicationScope.launch { AgentNotificationHistoryService.requestRebindIfNeeded(appContext) }
         applicationScope.launch { AgentRequestSnapshot.init(appContext) }
         applicationScope.launch {
-            listOf(AgentStateFile.SOUL, AgentStateFile.USER, AgentStateFile.HEARTBEAT).forEach { file ->
+            listOf(AgentStateFile.SYSTEM, AgentStateFile.SOUL, AgentStateFile.USER, AgentStateFile.HEARTBEAT).forEach { file ->
                 runCatching { agentStateFilesRepository.read(file) }.onFailure { failure ->
                     AndroidAgentLogger.warn("Assistant state seed failed: file=${file.fileName} type=${failure.safeLogType()}")
                 }

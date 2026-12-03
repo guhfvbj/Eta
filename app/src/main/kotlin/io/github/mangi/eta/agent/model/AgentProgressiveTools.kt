@@ -23,6 +23,7 @@ internal class AgentProgressiveTools(
     initialOpened: Set<String>,
     private val liveRecipeSchema: ((String) -> JSONObject?)? = null,
     private val toolAliasGroups: List<AgentToolGroup> = dynamicGroups,
+    private val usageProvider: (String) -> String? = { AgentToolGroups.groupUsage(it) },
 ) {
     private val searchEnabled = mode == Prefs.Keys.TOOL_LOADING_MODE_SEARCH
     private val progressive = mode != Prefs.Keys.TOOL_LOADING_MODE_OFF
@@ -78,6 +79,8 @@ internal class AgentProgressiveTools(
         if (AgentToolGroupCatalog.USE_GROUP in published && AgentToolGroupCatalog.CALL in published) {
             AgentToolGroups.indexMessage(availableGroups.values.toList(), AgentToolSearchCatalog.SEARCH in published)
         } else null
+
+    fun deferredGroupIds(): Set<String> = availableGroups.keys
 
     private fun groupOf(name: String): String? = AgentToolGroups.groupOfTool(name, dynamicGroups)
 
@@ -178,7 +181,7 @@ internal class AgentProgressiveTools(
                 .put("requested", requested).put("available_groups", JSONArray(availableGroups.keys))
         val names = group.toolNames.filterTo(linkedSetOf(), deferred::containsKey)
         opened += group.id
-        return AgentToolGroupCatalog.result(group, names, docs(names))
+        return AgentToolGroupCatalog.result(group, names, docs(names), usageProvider(group.id))
     }
 
     private fun search(args: JSONObject): JSONObject {
@@ -198,7 +201,7 @@ internal class AgentProgressiveTools(
         if (hits.isEmpty()) return error("NO_MATCHING_TOOLS", "Try a different keyword or open a group from the index.")
             .put("available_groups", JSONArray(availableGroups.keys))
         opened += hits.map { it.groupId }
-        return AgentToolSearchCatalog.result(hits, availableGroups, docs(hits.map { it.name }))
+        return AgentToolSearchCatalog.result(hits, availableGroups, docs(hits.map { it.name }), usageProvider)
     }
 
     private fun docs(names: Collection<String>) =

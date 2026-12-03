@@ -87,20 +87,29 @@ class PromptStudioIntegrationTest {
     }
 
     @Test
-    fun presetImportAndRenamePersistDraftOverridesAndResetRestoresVersionZero() {
+    fun presetImportsPreservePersistedHistoryAndResetRestoresVersionZero() {
+        val current = PromptCustomization()
+            .edit(enabled = true, segmentOverrides = mapOf("core" to "old"), now = 1L)
+            .edit(segmentOverrides = mapOf("core" to "manual edit"), now = 2L)
+        assertTrue(PromptCustomizationStore.save(current))
         val preset = PromptPreset("fixture", enabled = false, segmentOverrides = mapOf("core" to "", "web" to "draft"))
-        val applied = PromptPresetRepository.importAndApply(preset)!!
-        assertEquals(applied, PromptCustomizationStore.load())
-        assertEquals(preset.segmentOverrides, applied.segmentOverrides)
-        assertFalse(applied.enabled)
-        assertEquals(1, applied.version)
+        val alternate = preset.copy(enabled = true, segmentOverrides = mapOf("terminal" to "alternate"))
+        for (imported in listOf(preset, alternate, preset)) {
+            val applied = requireNotNull(PromptPresetRepository.importAndApply(imported))
+            assertEquals(applied, PromptCustomizationStore.load())
+            assertEquals(imported.segmentOverrides, applied.segmentOverrides)
+            assertEquals(imported.enabled, applied.enabled)
+            assertTrue(applied.updatedAt > current.updatedAt)
+            assertEquals(current.version, applied.version)
+            assertEquals(current.history, applied.history)
+        }
         assertEquals(preset, PromptPresetRepository.imported().single())
         val renamed = preset.copy(name = "renamed")
         assertTrue(PromptPresetRepository.upsert(renamed, previousName = preset.name))
         assertEquals(renamed, PromptPresetRepository.imported().single())
         assertTrue(PromptPresetRepository.removeImported(renamed.name))
         assertTrue(PromptPresetRepository.imported().isEmpty())
-        assertTrue(PromptCustomizationStore.save(applied.resetToDefault()))
+        assertTrue(PromptCustomizationStore.save(PromptCustomizationStore.load().resetToDefault()))
         val reset = PromptCustomizationStore.load()
         assertEquals(0, reset.version)
         assertTrue(reset.segmentOverrides.isEmpty())

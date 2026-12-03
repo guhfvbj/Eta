@@ -151,7 +151,7 @@ internal object AgentToolSearchCatalog {
     fun schema(): JSONObject = AgentToolSchema.function(
         SEARCH,
         "Search deferred tools by keywords or select:name1,name2. Matches load their groups and " +
-            "return parameter documentation for tool_call.",
+            "return usage guidance and parameter documentation for tool_call.",
         JSONObject().put("type", "object")
             .put("properties", JSONObject()
                 .put("query", JSONObject().put("type", "string"))
@@ -164,13 +164,14 @@ internal object AgentToolSearchCatalog {
         hits: List<AgentToolSearch.Hit>,
         groups: Map<String, AgentToolGroup>,
         docs: JSONArray,
+        usageProvider: (String) -> String? = { AgentToolGroups.groupUsage(it) },
     ): JSONObject {
         val matches = JSONArray()
         val usage = JSONObject()
         hits.groupBy { it.groupId }.forEach { (id, groupHits) ->
             matches.put(JSONObject().put("group", id).put("group_label", groups.getValue(id).label)
                 .put("matched_tools", JSONArray(groupHits.map { it.name })))
-            AgentToolGroups.groupUsage(id)?.let { usage.put(id, it) }
+            usageProvider(id)?.let { usage.put(id, it) }
         }
         return JSONObject().put("ok", true).put("matches", matches).put("tool_docs", docs)
             .put("usage", usage).put("available", "now").put("call_via", AgentToolGroupCatalog.CALL)

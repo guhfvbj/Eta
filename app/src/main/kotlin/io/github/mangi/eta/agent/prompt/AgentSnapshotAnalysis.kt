@@ -24,6 +24,10 @@ internal enum class SystemSegmentKind(val editableSegment: SystemPromptSegment? 
     DEFERRED_TOOLS(SystemPromptSegment.DEFERRED_TOOLS),
     OPENVIKING_IDENTITY(SystemPromptSegment.OPENVIKING_IDENTITY),
     OPENVIKING_SOUL(SystemPromptSegment.OPENVIKING_SOUL),
+    STATE_SYSTEM(SystemPromptSegment.STATE_SYSTEM),
+    STATE_SOUL(SystemPromptSegment.STATE_SOUL),
+    STATE_USER(SystemPromptSegment.STATE_USER),
+    STATE_HEARTBEAT(SystemPromptSegment.STATE_HEARTBEAT),
     REVIEW,
     IDENTITY,
     CUSTOM_IDENTITY,
@@ -91,6 +95,10 @@ internal object AgentSnapshotAnalysis {
         val head = text.take(160)
         return when {
             head.startsWith(AgentToolGroups.INDEX_HEADING) -> SystemSegmentKind.DEFERRED_TOOLS
+            head.startsWith("SYSTEM.md ·") -> SystemSegmentKind.STATE_SYSTEM
+            head.startsWith("SOUL.md ·") -> SystemSegmentKind.STATE_SOUL
+            head.startsWith("USER.md ·") -> SystemSegmentKind.STATE_USER
+            head.startsWith("HEARTBEAT.md ·") -> SystemSegmentKind.STATE_HEARTBEAT
             head.contains("后台经验复盘器") -> SystemSegmentKind.REVIEW
             head.startsWith("<custom_identity") -> SystemSegmentKind.CUSTOM_IDENTITY
             head.startsWith("<custom_persona") -> SystemSegmentKind.CUSTOM_PERSONA

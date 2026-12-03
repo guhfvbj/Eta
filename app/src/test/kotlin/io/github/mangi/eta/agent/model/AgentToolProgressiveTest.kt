@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentToolProgressiveTest {
@@ -20,6 +21,7 @@ class AgentToolProgressiveTest {
         val progressive = progressive()
         val full = JSONArray().put(schema("fetch_url")).put(schema("tap"))
         val projected = progressive.project(full)
+        assertEquals(setOf("screen", "web"), progressive.deferredGroupIds())
         val group = AgentToolDirectory.schemas(projected).getValue(AgentToolGroupCatalog.USE_GROUP)
             .getJSONObject("function").getJSONObject("parameters").getJSONObject("properties").getJSONObject("group")
         val expected = """["screen","web"]"""
@@ -34,7 +36,10 @@ class AgentToolProgressiveTest {
         assertEquals(expected, unknown.getJSONArray("available_groups").toString())
         assertFalse(open("""{"group":42}""").has("requested"))
 
-        assertEquals("web", open("""{"group":"web"}""").getString("group"))
+        val opened = open("""{"group":"web"}""")
+        assertEquals("web", opened.getString("group"))
+        assertTrue(opened.getString("usage").contains("document_id 和 next_offset_chars"))
+        assertEquals(setOf("screen", "web"), progressive.deferredGroupIds())
         assertEquals(projected.toString(), progressive.project(full).toString())
     }
 
@@ -44,6 +49,7 @@ class AgentToolProgressiveTest {
         val full = JSONArray().also(AgentTerminalToolCatalog::appendTo).put(schema("fetch_url"))
         AgentToolGroupCatalog.names.forEach { full.put(schema(it)) }
         progressive.project(full)
+        assertEquals(setOf("web"), progressive.deferredGroupIds())
 
         val dispatched = mutableListOf<AgentModelClient.ToolCall>()
         fun call(name: String, arguments: JSONObject = JSONObject()): JSONObject = JSONObject(progressive.execute(

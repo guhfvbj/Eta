@@ -95,7 +95,7 @@ internal class AgentLocalTools(
     },
     private val memoryWritable: Boolean = true,
     private val assistantStateWritable: Boolean = memoryWritable,
-    private val soulWriteApproved: (String) -> Boolean = { false },
+    private val stateWriteApproved: (String) -> Boolean = { false },
     private val approveRecipeStep: (String, ToolRiskAssessment) -> AgentModelClient.ToolResult? = { _, _ -> null },
     private val recipeGroupsDeferred: Boolean = false,
     private val recipeToolsEnabled: () -> Boolean = { Prefs.isEnabled(Prefs.Keys.AGENT_SELF_AUTHOR_TOOLS) },
@@ -449,7 +449,7 @@ internal class AgentLocalTools(
                 )
                 in AgentFileToolCatalog.writes -> textResult(terminalTool { terminalController.fileTool(toolCall.name, args) })
                 in AgentStateToolCatalog.names -> AgentModelClient.ToolResult(
-                    content = AssistantStateTools.execute(toolCall.name, args, assistantStateWritable, soulWriteApproved(toolCall.id)),
+                    content = AssistantStateTools.execute(toolCall.name, args, assistantStateWritable, stateWriteApproved(toolCall.id)),
                     sensitive = true,
                 )
                 "memory_get" -> textResult(memoryGet(args))

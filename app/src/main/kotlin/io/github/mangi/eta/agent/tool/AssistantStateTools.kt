@@ -8,9 +8,9 @@ import org.json.JSONObject
 
 /** 工具读取有界分页，写入必须匹配刚读取的文件修订。 */
 internal object AssistantStateTools {
-    fun execute(tool: String, args: JSONObject, writable: Boolean, soulApproved: Boolean): String {
+    fun execute(tool: String, args: JSONObject, writable: Boolean, writeApproved: Boolean): String {
         val file = AgentStateFile.fromName(args.optString("file"))
-            ?: return error("INVALID_STATE_FILE", "请选择四件套状态文件")
+            ?: return error("INVALID_STATE_FILE", "请选择有效的助理状态文件")
         return when (tool) {
             AgentStateToolCatalog.READ -> {
                 val snapshot = AgentStateFilesRepository.read(file)
@@ -22,8 +22,8 @@ internal object AssistantStateTools {
             }
             AgentStateToolCatalog.WRITE -> {
                 if (!writable) return error("STATE_FILE_READ_ONLY", "当前运行没有状态文件写入权限")
-                if (file == AgentStateFile.SOUL && !soulApproved) {
-                    return error("APPROVAL_REQUIRED", "修改 SOUL.md 需要用户本次批准，请勿重试或绕过审批")
+                if (file.requiresWriteApproval && !writeApproved) {
+                    return error("APPROVAL_REQUIRED", "修改 ${file.fileName} 需要用户本次批准，请勿重试或绕过审批")
                 }
                 val revision = args.opt("revision") as? String
                     ?: return error("INVALID_ARGUMENT", "需要最近读取的 revision")

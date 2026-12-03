@@ -6,6 +6,7 @@ import io.github.mangi.eta.agent.tool.AgentLocalTools
 import io.github.mangi.eta.agent.mcp.McpRunTool
 import io.github.mangi.eta.agent.mcp.McpToolName
 import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentStateToolCatalog
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.data.repository.AgentStateFile
 import java.util.Locale
@@ -50,6 +51,12 @@ internal object ToolRiskClassifier {
             } else classify(target, arguments, observedTarget, depth + 1)
         }
         val lowerName = name.lowercase(Locale.ROOT)
+        if (lowerName == AgentStateToolCatalog.WRITE) {
+            val file = AgentStateFile.fromName(args.optString("file"))
+            if (file?.requiresWriteApproval == true) {
+                return risk(ToolRiskClass.DESTRUCTIVE, "修改助理状态文件", file.fileName, rememberable = false)
+            }
+        }
         val action = args.optString("action").lowercase(Locale.ROOT)
         val target = targetKeys.firstNotNullOfOrNull { key -> args.text(key)?.let { raw ->
             if (key == "uri" || key == "url") safeUriTarget(raw) else raw.take(220)
@@ -60,8 +67,6 @@ internal object ToolRiskClassifier {
         val money = ShellRiskAnalyzer.moneyWords.containsMatchIn(words)
         return when {
             lowerName in setOf("terminal", "terminal_job", "terminal_daemon") -> ShellRiskAnalyzer.assess(args.optString("command"))
-            lowerName == "assistant_state_write" && AgentStateFile.fromName(args.optString("file")) == AgentStateFile.SOUL ->
-                risk(ToolRiskClass.DESTRUCTIVE, "修改助理人格文件", AgentStateFile.SOUL.fileName, false)
             lowerName == "ov_memory_forget" || lowerName.startsWith("delete_") ||
                 lowerName == "eta_delete_recipe" || lowerName == "eta_author_tool" && action == "delete" ||
                 lowerName in setOf("calendar", "scheduled_tasks") && action in setOf("delete", "remove", "clear") ||

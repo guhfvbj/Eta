@@ -12,7 +12,7 @@ internal object AgentToolGroupCatalog {
 
     fun useGroupSchema(groupIds: Collection<String>): JSONObject = AgentToolSchema.function(
         USE_GROUP,
-        "Load a deferred group from the index. The result lists the available tools and their parameters for tool_call.",
+        "Load a deferred group from the index. The result includes usage guidance and parameters for tool_call.",
         JSONObject().put("type", "object")
             .put("properties", JSONObject().put("group", JSONObject().put("type", "string").apply {
                 if (groupIds.isNotEmpty()) put("enum", JSONArray(groupIds))
@@ -40,10 +40,12 @@ internal object AgentToolGroupCatalog {
             .put("additionalProperties", false),
     )
 
-    fun result(group: AgentToolGroup, names: Set<String>, docs: JSONArray): JSONObject =
+    fun result(
+        group: AgentToolGroup, names: Set<String>, docs: JSONArray, usage: String? = AgentToolGroups.groupUsage(group.id),
+    ): JSONObject =
         JSONObject().put("ok", true).put("group", group.id).put("tools", JSONArray(names))
             .put("tool_docs", docs).put("available", "now").put("call_via", CALL).apply {
-                AgentToolGroups.groupUsage(group.id)?.let { put("usage", it) }
+                usage?.let { put("usage", it) }
             }
 
     fun target(call: AgentModelClient.ToolCall): AgentModelClient.ToolCall? {

@@ -8,6 +8,7 @@ import io.github.mangi.eta.agent.runtime.resolveRuntimeTurnOrigin
 import io.github.mangi.eta.agent.runtime.usesIndependentAssistantState
 import io.github.mangi.eta.data.model.ProactiveTurnOrigin
 import io.github.mangi.eta.data.model.ScheduledTaskSessionMode
+import io.github.mangi.eta.data.model.OpenAiEndpointMode
 import io.github.mangi.eta.data.repository.AgentStateFile
 import io.github.mangi.eta.data.repository.AgentStateFilesStore
 import io.github.mangi.eta.data.repository.AssistantStatePrompt
@@ -39,7 +40,48 @@ class AgentPromptBuilderTest {
         heartbeat = "Fixture wake policy",
         memory = "Fixture local memory",
         independentPersona = false,
+        system = "Fixture assistant system instructions",
     )
+
+    @Test
+    fun deferredManualsAreAbsentFromDefaultAndCustomizedPromptsButHostedSearchRemains() {
+        val config = modelConfig("Provider default", terminalTools = true, browserTools = true).copy(
+            hostedWebSearchEnabled = true, openAiEndpointMode = OpenAiEndpointMode.RESPONSES,
+        )
+        val overrides = mapOf(
+            "gui_screen" to "Edited screen rules", "terminal" to "Edited terminal rules",
+            "terminal_env" to "Edited environment", "web" to "Edited web rules",
+        )
+        val deferredGroups = setOf("screen", "terminal", "web")
+        val defaults = listOf("observe_screen", "Eta 内置文件与终端工具", "/eta/fixture", "fetch_url")
+        val executionContext = TerminalExecutionContext(TerminalEnvironment.DEBIAN, null, "/eta/fixture")
+        for (customization in listOf(PromptCustomization(), PromptCustomization(true, overrides))) {
+            fun system(deferred: Set<String>) = AgentPromptBuilder.buildSystemMessages(
+                config, SkillContext.EMPTY, AgentMemoryContext.DISABLED, false,
+                executionContext = executionContext,
+                customization = customization, deferredGroupIds = deferred,
+            ).systemContents().joinToString("\n")
+
+            val deferredPrompt = system(deferredGroups)
+            val fullPrompt = system(emptySet())
+            assertTrue(deferredPrompt.contains("网页搜索使用当前 Provider 托管的 web_search"))
+            for (manual in defaults + overrides.values) {
+                assertFalse(manual, deferredPrompt.contains(manual))
+            }
+            for (manual in if (customization.active) overrides.values else defaults) {
+                assertTrue(manual, fullPrompt.contains(manual))
+            }
+        }
+        val preview = AgentPromptBuilder.snapshotPrompt(
+            config, SkillContext.EMPTY, AgentMemoryContext.DISABLED, false, executionContext,
+            deferredToolIndex = "Deferred tool groups", openVikingPrompt = OpenVikingOpening.SystemPrompt(),
+        )
+        val editableIds = AgentPromptBuilder.editableSegments(
+            config, memoryEnabled = false, rootAvailable = false, roleplay = false, openVikingEnabled = false,
+            openVikingToolNames = emptySet(), prefix = preview,
+        ).map { it.segment.id }
+        assertTrue(editableIds.containsAll(overrides.keys))
+    }
 
     @Test
     fun fullPromptStillIncludesRunGuidanceAndCurrentOpenVikingPersona() {
@@ -171,7 +213,7 @@ class AgentPromptBuilderTest {
         val root = java.nio.file.Files.createTempDirectory("eta-assistant-prompt").toFile()
         try {
             val store = AgentStateFilesStore(root)
-            val profile = mapOf(AgentStateFile.SOUL to "local persona",
+            val profile = mapOf(AgentStateFile.SYSTEM to "local system rules", AgentStateFile.SOUL to "local persona",
                 AgentStateFile.USER to "local profile", AgentStateFile.HEARTBEAT to "local wake rules",
                 AgentStateFile.MEMORY to "local memory snapshot")
             profile.forEach { (file, content) -> store.write(file, store.read(file).revision, content) }
@@ -215,56 +257,64 @@ class AgentPromptBuilderTest {
                 modelConfig("", terminalTools = false, browserTools = false),
                 SkillContext.EMPTY, AgentMemoryContext.DISABLED, false, assistantState = store.prompt(true),
             ).systemContents().joinToString("\n")
-            val localFiles = AgentStateFile.entries.filterNot { it == AgentStateFile.MEMORY }
+            val localFiles = listOf(AgentStateFile.SOUL, AgentStateFile.USER, AgentStateFile.HEARTBEAT)
             localFiles.forEach { assertTrue(it.fileName, blankState.contains(it.fileName)) }
             assertFalse(blankState.contains(AgentStateFile.MEMORY.fileName))
+            assertFalse(blankState.contains(AgentStateFile.SYSTEM.fileName))
         } finally { root.deleteRecursively() }
     }
 
     @Test
-    fun activeCustomizationEmitsEachAssistantStateFileExactlyOnce() {
-        val staleOverride = "Stale global state-file override"
-        val customization = PromptCustomization(
-            enabled = true,
-            segmentOverrides = mapOf(
-                SystemPromptSegment.BASE.id to "Customized base prompt",
-                SystemPromptSegment.STATE_SOUL.id to staleOverride,
-                SystemPromptSegment.STATE_USER.id to staleOverride,
-                SystemPromptSegment.STATE_HEARTBEAT.id to staleOverride,
-                SystemPromptSegment.MEMORY_SNAPSHOT.id to staleOverride,
-            ),
-        )
-        assertTrue(customization.active)
+    fun independentAssistantIgnoresAllGlobalOverridesAndEmitsEachStateFileExactlyOnce() {
+        val staleOverride = "Stale global override"
+        val overrides = SystemPromptSegment.entries.associate { it.id to staleOverride }
         val assistantState = populatedAssistantState.copy(independentPersona = true)
-        val system = AgentPromptBuilder.buildSystemMessages(
-            config = modelConfig("Provider default", terminalTools = false, browserTools = false),
-            skillContext = SkillContext.EMPTY,
-            memoryContext = AgentMemoryContext(
-                enabled = true,
-                revision = "a".repeat(64),
-                byteSize = 64,
-                coreContent = "Fixture conversation memory pin",
-                coreTruncated = false,
-                headingIndex = "",
-                coreBudgetChars = 8_000,
-            ),
-            rootAvailable = false,
-            customization = customization,
-            assistantState = assistantState,
-        ).systemContents().joinToString("\n")
+        fun system(customization: PromptCustomization, state: AssistantStatePrompt, openVikingEnabled: Boolean) =
+            AgentPromptBuilder.buildSystemMessages(
+                config = modelConfig("Provider default", terminalTools = true, browserTools = true),
+                skillContext = SkillContext.EMPTY,
+                memoryContext = AgentMemoryContext(
+                    enabled = true,
+                    revision = "a".repeat(64),
+                    byteSize = 64,
+                    coreContent = "Fixture conversation memory pin",
+                    coreTruncated = false,
+                    headingIndex = "",
+                    coreBudgetChars = 8_000,
+                ),
+                rootAvailable = false,
+                customization = customization,
+                assistantState = state,
+                openVikingEnabled = openVikingEnabled,
+                openVikingTools = AgentOpenVikingToolCatalog.reads,
+            ).systemContents().joinToString("\n")
 
-        assertTrue(system.contains("Customized base prompt"))
-        assertFalse(system.contains("Fixture conversation memory pin"))
-        assertFalse(system.contains(staleOverride))
         val expected = mapOf(
+            AgentStateFile.SYSTEM to assistantState.system,
             AgentStateFile.SOUL to assistantState.soul,
             AgentStateFile.USER to assistantState.user,
-            AgentStateFile.HEARTBEAT to assistantState.heartbeat,
             AgentStateFile.MEMORY to assistantState.memory,
+            AgentStateFile.HEARTBEAT to assistantState.heartbeat,
         )
-        for ((file, body) in expected) {
-            assertEquals(file.fileName, 1, Regex.fromLiteral(file.fileName).findAll(system).count())
-            assertEquals(file.fileName, 1, Regex.fromLiteral(requireNotNull(body)).findAll(system).count())
+        for (edits in listOf(overrides, overrides - SystemPromptSegment.FULL.id)) {
+            val customization = PromptCustomization(true, edits)
+            for (openVikingEnabled in listOf(false, true)) {
+                val actual = system(customization, assistantState, openVikingEnabled)
+                assertEquals(system(PromptCustomization(), assistantState, openVikingEnabled), actual)
+                assertTrue(actual.contains("Provider default"))
+                assertFalse(actual.contains("Fixture conversation memory pin"))
+                assertFalse(actual.contains(staleOverride))
+                for ((file, body) in expected) {
+                    assertEquals(file.fileName, 1, Regex.fromLiteral(file.fileName).findAll(actual).count())
+                    assertEquals(file.fileName, 1, Regex.fromLiteral(requireNotNull(body)).findAll(actual).count())
+                }
+                val offsets = expected.keys.map { actual.indexOf(it.fileName) }
+                assertEquals(offsets.sorted(), offsets)
+                val ordinary = system(customization, populatedAssistantState, openVikingEnabled)
+                assertTrue(ordinary.contains(staleOverride))
+                assertFalse(ordinary.contains("SYSTEM.md"))
+                assertFalse(ordinary.contains(requireNotNull(assistantState.system)))
+            }
         }
     }
 
@@ -551,7 +601,7 @@ class AgentPromptBuilderTest {
             assertFalse(file.fileName, system.contains(file.fileName))
         }
         val state = populatedAssistantState
-        for (body in listOfNotNull(state.soul, state.user, state.heartbeat, state.memory)) {
+        for (body in listOfNotNull(state.system, state.soul, state.user, state.heartbeat, state.memory)) {
             assertFalse(body, system.contains(body))
         }
     }

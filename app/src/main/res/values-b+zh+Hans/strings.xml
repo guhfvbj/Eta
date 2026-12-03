@@ -1817,7 +1817,8 @@
   <string name="prompt_integrity_summary_none">还没有检查结果</string>
   <string name="prompt_integrity_title">提示词完整性</string>
   <string name="prompt_integrity_warning">需要注意：有可疑项</string>
-  <string name="prompt_preset_applied">已应用「%1$s」· v%2$d</string>
+  <string name="prompt_preset_applied">已应用「%1$s」</string>
+  <string name="prompt_preset_applied_unnamed">已应用预设</string>
   <string name="prompt_preset_apply">应用此预设</string>
   <string name="prompt_preset_apply_here">应用到当前配置</string>
   <string name="prompt_preset_apply_here_hint">将草稿的系统提示词配置应用到后续对话</string>
@@ -2026,6 +2027,7 @@
     <string name="assistant_run_unavailable">任务未能启动，请检查助理是否已开启或正在运行。</string>
     <string name="assistant_save_error">无法保存更改。</string>
     <string name="assistant_load_error">无法读取数据。</string>
+    <string name="assistant_state_system">个人助理的自定义系统指令</string>
     <string name="assistant_state_soul">助理名称、语气与风格</string>
     <string name="assistant_state_user">用户资料与偏好</string>
     <string name="assistant_state_memory">跨会话长期记忆</string>
@@ -2037,6 +2039,7 @@
     <string name="assistant_state_reset">恢复默认内容</string>
     <string name="assistant_state_reset_summary">用默认内容替换 %1$s 中已保存的内容？</string>
     <string name="assistant_state_counts">%1$d 字符 · %2$d / %3$d 字节</string>
+    <string name="assistant_state_system_limit">SYSTEM.md 最多允许 %1$d 个字符。</string>
     <string name="assistant_state_soul_limit">人格文件最多可写 %1$d 字符。</string>
     <string name="assistant_schedule_overview">实时排程</string>
     <string name="assistant_goal_new">新建目标</string>

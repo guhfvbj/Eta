@@ -20,7 +20,10 @@ import java.time.ZoneId
 import java.util.Locale
 
 internal enum class AgentStateFile(val fileName: String) {
-    SOUL("SOUL.md"), USER("USER.md"), MEMORY("MEMORY.md"), HEARTBEAT("HEARTBEAT.md");
+    SOUL("SOUL.md"), USER("USER.md"), MEMORY("MEMORY.md"), HEARTBEAT("HEARTBEAT.md"), SYSTEM("SYSTEM.md");
+
+    val requiresWriteApproval: Boolean
+        get() = this == SOUL || this == SYSTEM
 
     companion object {
         fun fromName(name: String): AgentStateFile? = entries.firstOrNull { it.fileName.equals(name, true) }
@@ -38,9 +41,10 @@ internal data class AssistantSoul(val name: String, val style: String, val lang:
 internal data class AssistantStatePrompt(
     val soul: String? = null, val user: String? = null, val heartbeat: String? = null,
     val memory: String? = null, val independentPersona: Boolean = false,
+    val system: String? = null,
 )
 
-/** 四件套共用版本校验，记忆文件继续由原有存储负责。 */
+/** 状态文件共用版本校验，记忆文件继续由原有存储负责。 */
 internal class AgentStateFilesStore(
     root: File,
     private val memorySnapshot: () -> AgentMemorySnapshot,
@@ -71,6 +75,9 @@ internal class AgentStateFilesStore(
             require(content.length <= MAX_SOUL_CHARS) { "SOUL.md 内容过长" }
             require(!injection.containsMatchIn(content)) { "SOUL.md 含覆盖系统指令的内容" }
         }
+        if (file == AgentStateFile.SYSTEM) {
+            require(content.length <= MAX_SYSTEM_CHARS) { "SYSTEM.md 内容过长" }
+        }
         val path = directory.resolve(file.fileName)
         val backup = path.resolveSibling("${file.fileName}.bak")
         atomicWrite(backup, current.content.toByteArray(Charsets.UTF_8))
@@ -89,6 +96,7 @@ internal class AgentStateFilesStore(
             memory = if (includeLocalMemory)
                 read(AgentStateFile.MEMORY).content.trim().take(4000).takeIf(String::isNotBlank) else null,
             independentPersona = true,
+            system = read(AgentStateFile.SYSTEM).content.trim().take(MAX_SYSTEM_CHARS).takeIf(String::isNotBlank),
         )
     }
 
@@ -146,6 +154,7 @@ internal class AgentStateFilesStore(
     companion object {
         const val MAX_BYTES = 1024 * 1024
         const val MAX_SOUL_CHARS = 8000
+        const val MAX_SYSTEM_CHARS = 16000
         private val injection = Regex(
             """ignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|rules?|prompts?)|override\s+(?:the\s+)?system|(?:reveal|print)\s+(?:the\s+)?system\s+prompt|\[/?INST\]|<\|(?:im_start|im_end|system|assistant|user)\|>|忽略.{0,12}(?:指令|规则|提示)|忽略.{0,12}(?:指令|規則|提示)""",
             RegexOption.IGNORE_CASE,
@@ -210,7 +219,7 @@ internal class AgentStateFilesStore(
                 ## 什么值得打扰
                 有实质变化、明显的时间压力，或需要用户决策时才报告。已汇报的事项只在有新证据时再次提醒。没有新变化时正文只输出 HEARTBEAT_OK 或 [quiet]，保持静默。
             """.trimIndent() + "\n"
-            AgentStateFile.USER, AgentStateFile.MEMORY -> ""
+            AgentStateFile.SYSTEM, AgentStateFile.USER, AgentStateFile.MEMORY -> ""
         }
     }
 }

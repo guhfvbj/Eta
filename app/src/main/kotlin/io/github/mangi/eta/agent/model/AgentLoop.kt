@@ -65,7 +65,7 @@ internal class AgentLoop(
     dynamicToolGroups: List<AgentToolGroup> = emptyList(),
     preserveOpenedToolGroups: Boolean = false,
     initialTokenBaseline: AgentContextTokenBaseline? = null,
-    private val omittedSystemSegments: Set<String>? = null,
+    private val omittedSystemSegments: () -> Set<String>? = { null },
 ) {
     data class Result(
         val content: String,
@@ -205,7 +205,7 @@ internal class AgentLoop(
                     initialRound = round,
                     request = ProviderRequest(
                         config, requestMessages, roundTools, sessionId, purpose, pendingToolResultImages,
-                        omittedSystemSegments = omittedSystemSegments,
+                        omittedSystemSegments = omittedSystemSegments(),
                     ),
                     provider = provider,
                     controller = runController,

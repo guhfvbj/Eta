@@ -85,7 +85,7 @@ internal fun PromptPresetsScreen(
     fun applyPreset(preset: PromptPreset) {
         persist(
             edit = { PromptPresetRepository.applyPreset(it, preset) },
-            message = { resources.getString(R.string.prompt_preset_applied, preset.name, it.version) },
+            message = { resources.getString(R.string.prompt_preset_applied, preset.name) },
         )
     }
 
@@ -114,7 +114,7 @@ internal fun PromptPresetsScreen(
                     writes.withLock {
                         val next = withContext(Dispatchers.IO) { PromptPresetRepository.importAndApply(preset) }
                         if (next != null) {
-                            toast(context, resources.getString(R.string.prompt_preset_applied, preset.name, next.version))
+                            toast(context, resources.getString(R.string.prompt_preset_applied, preset.name))
                         } else {
                             toast(context, resources.getString(R.string.prompt_studio_save_failed))
                         }

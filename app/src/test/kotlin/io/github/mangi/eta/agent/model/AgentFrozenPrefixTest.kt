@@ -19,6 +19,7 @@ import io.github.mangi.eta.agent.tool.RecipeRunSnapshot
 import io.github.mangi.eta.data.model.ToolRecipe
 import io.github.mangi.eta.data.model.ToolRecipeStep
 import io.github.mangi.eta.data.repository.AgentToolRecipeRepository
+import io.github.mangi.eta.data.repository.AssistantStatePrompt
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -146,6 +147,25 @@ class AgentFrozenPrefixTest {
         assertEquals(first.tools, reset.tools)
     }
 
+    @Test
+    fun assistantSystemFileUpdatesOutsideTheFrozenPrefixAndGlobalEditsDoNotInvalidateIt() {
+        val state = AssistantStatePrompt(independentPersona = true, system = "First assistant system file")
+        val first = run(config, assistantState = state)
+        assertTrue(first.system.contains("First assistant system file"))
+        assertFalse(first.prefix.prompt.systemMessagesJson.contains("First assistant system file"))
+
+        val resumed = run(
+            config, frozen = first.prefix, history = history,
+            customization = PromptCustomization(true, mapOf("full" to "Global replacement", "gui_screen" to "")),
+            assistantState = state.copy(system = "Updated assistant system file"),
+        )
+        assertEquals(first.prefix, resumed.prefix)
+        assertTrue(resumed.system.contains("Updated assistant system file"))
+        assertFalse(resumed.system.contains("First assistant system file"))
+        assertFalse(resumed.system.contains("Global replacement"))
+        assertTrue(resumed.system.contains("observe_screen"))
+    }
+
     private data class Result(val system: String, val tools: String, val prefix: FrozenPrefixState)
 
     private fun run(
@@ -156,6 +176,7 @@ class AgentFrozenPrefixTest {
         persona: OpenVikingOpening.SystemPrompt? = null,
         customization: PromptCustomization = PromptCustomization(),
         recipes: RecipeRunSnapshot? = null,
+        assistantState: AssistantStatePrompt = AssistantStatePrompt(),
     ): Result {
         var published = frozen
         lateinit var captured: ProviderRequest
@@ -173,6 +194,7 @@ class AgentFrozenPrefixTest {
             recipesEnabled = recipes != null,
             recipeProjectionProvider = { recipes ?: RecipeRunSnapshot.EMPTY },
             promptCustomization = customization,
+            assistantState = assistantState,
             capabilitiesProvider = { AgentToolCapabilities(rootAvailable = true) },
             openVikingEnabled = persona != null, openVikingPrewarm = persona?.let { prompt -> { _ -> prompt } },
         )

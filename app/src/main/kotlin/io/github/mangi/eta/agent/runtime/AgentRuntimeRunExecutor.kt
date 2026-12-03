@@ -16,6 +16,7 @@ import io.github.mangi.eta.agent.proactive.ProactivePromptBuilder
 import io.github.mangi.eta.data.model.ApprovalGateScope
 import io.github.mangi.eta.data.model.PersonalAssistantSession
 import io.github.mangi.eta.data.model.ProactiveTurnOrigin
+import io.github.mangi.eta.data.repository.AgentStateFile
 import io.github.mangi.eta.data.repository.AgentStateFilesRepository
 import io.github.mangi.eta.data.repository.AssistantStatePrompt
 import io.github.mangi.eta.agent.tool.AgentToolCapabilitiesCache
@@ -40,6 +41,7 @@ import io.github.mangi.eta.agent.memory.ConversationMemoryPins
 import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
 import io.github.mangi.eta.agent.roleplay.RoleplayRunContext
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext
+import io.github.mangi.eta.agent.prompt.PromptCustomization
 import io.github.mangi.eta.agent.prompt.PromptCustomizationStore
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolExecutor
@@ -288,7 +290,7 @@ internal class AgentRuntimeRunExecutor(
                     AgentStateFilesRepository.prompt(includeHeartbeat = true, includeLocalMemory = includeLocalMemory)
                 }.getOrElse { failure ->
                     AndroidAgentLogger.warn("Assistant state unavailable: type=${failure.safeLogType()}")
-                    AssistantStatePrompt()
+                    AssistantStatePrompt(independentPersona = true)
                 }
             } else AssistantStatePrompt()
             val proactiveGuidance = if (roleplayContext == null && (personalAssistant || origin.isProactive)) runBlocking {
@@ -321,7 +323,7 @@ internal class AgentRuntimeRunExecutor(
                     acceptEvent(session, event, archivedEvents, entrySurfaceGuard, checkpointRecorder)
                 }
             }
-            val soulWriteIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val approvedStateWriteIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             browserBinding = BrowserSessionRegistry.acquireRun(browserKey, request.runId)
             guiRun = guiControl.openRun(request.runId, runController) { status ->
                 acceptEvent(
@@ -372,7 +374,7 @@ internal class AgentRuntimeRunExecutor(
                 recipeToolsEnabled = { recipesEnabled && Prefs.isEnabled(Prefs.Keys.AGENT_SELF_AUTHOR_TOOLS) },
                 memoryWritable = roleplayContext == null && !unattendedCheck,
                 assistantStateWritable = allowStateWrites,
-                soulWriteApproved = soulWriteIds::contains,
+                stateWriteApproved = approvedStateWriteIds::contains,
                 approveRecipeStep = { name, assessment ->
                     approvalFailure(evaluateApproval(name, assessment, runController))
                 },
@@ -431,6 +433,10 @@ internal class AgentRuntimeRunExecutor(
                 pendingSkillConflict = pendingSkillConflict,
                 virtualDisplayEnabled = { currentPermissions().virtualDisplay },
             )
+            fun requiresStateWriteApproval(tool: String, assessment: ToolRiskAssessment): Boolean =
+                roleplayContext == null && tool == AgentStateToolCatalog.WRITE &&
+                    assessment.target?.let { AgentStateFile.fromName(it)?.requiresWriteApproval } == true
+
             fun approveCall(
                 call: AgentModelClient.ToolCall, controller: AgentRunController, enabledForCall: Boolean = gateCurrentlyEnabled(),
             ): Pair<ApprovalDecision, ToolRiskAssessment> {
@@ -459,8 +465,7 @@ internal class AgentRuntimeRunExecutor(
                     handoffSessionKey = browserKey.takeIf { actual.name == "browser_use" },
                     argumentsPreview = ToolRiskClassifier.argumentsPreview(actual),
                     enabledForCall = enabledForCall,
-                    requireOnce = roleplayContext == null && actual.name == AgentStateToolCatalog.WRITE &&
-                        assessment.target == "SOUL.md",
+                    requireOnce = requiresStateWriteApproval(actual.name, assessment),
                 ) {
                     if (scheduledRunContext?.capabilities?.guiTools != false && !unattendedCheck &&
                         (actual.name == "present_to_user" || guiControl.state.value.ownerRunId == request.runId &&
@@ -645,10 +650,14 @@ internal class AgentRuntimeRunExecutor(
                 ) return@ToolExecutor patrolReadOnlyError()
                 val (decision, assessment) = approveCall(call, runController, enabledForCall)
                 approvalFailure(decision)?.let { return@ToolExecutor it }
-                val soulAuthorized = decision == ApprovalDecision.ALLOW_ONCE && roleplayContext == null && call.name == AgentStateToolCatalog.WRITE &&
-                    assessment.target == "SOUL.md"
-                if (soulAuthorized) soulWriteIds.add(call.id)
-                try { dispatchTool.execute(call) } finally { if (soulAuthorized) soulWriteIds.remove(call.id) }
+                val stateWriteAuthorized = decision == ApprovalDecision.ALLOW_ONCE &&
+                    requiresStateWriteApproval(call.name, assessment)
+                if (stateWriteAuthorized) approvedStateWriteIds.add(call.id)
+                try {
+                    dispatchTool.execute(call)
+                } finally {
+                    if (stateWriteAuthorized) approvedStateWriteIds.remove(call.id)
+                }
             }
             val completedResponse = AgentModelClient.complete(
                 config = request.config,
@@ -660,7 +669,7 @@ internal class AgentRuntimeRunExecutor(
                 roleplayContext = roleplayContext,
                 rewriteReply = request.operation == AgentRuntimeWire.OP_REWRITE_REPLY,
                 compactOnly = request.operation == AgentRuntimeWire.OP_COMPACT,
-                promptCustomization = PromptCustomizationStore.load(),
+                promptCustomization = if (independentAssistantState) PromptCustomization() else PromptCustomizationStore.load(),
                 frozenPrefix = runtimeState.restored?.frozenPrefix,
                 onFrozenPrefix = runtimeState::saveFrozenPrefix,
                 initialTokenBaseline = runtimeState.restored?.tokenBaseline,

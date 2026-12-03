@@ -223,12 +223,16 @@ private fun PromptEditor(
     BackHandler(enabled = dirty || saving, onBack = ::requestExit)
 
     fun applyPreset() = runSave {
-        val next = withContext(Dispatchers.IO) {
-            PromptCustomizationStore.load().edit(enabled = draft.enabled, segmentOverrides = draft.segmentOverrides)
-                .takeIf { PromptCustomizationStore.save(it) }
+        val presetName = name.trim()
+        val applied = withContext(Dispatchers.IO) {
+            val next = PromptCustomizationStore.load().applyPreset(draft.enabled, draft.segmentOverrides)
+            PromptCustomizationStore.save(next)
         }
-        val message = if (next == null) context.getString(R.string.prompt_studio_save_failed)
-            else context.getString(R.string.prompt_studio_saved, next.version)
+        val message = when {
+            !applied -> context.getString(R.string.prompt_studio_save_failed)
+            presetName.isBlank() -> context.getString(R.string.prompt_preset_applied_unnamed)
+            else -> context.getString(R.string.prompt_preset_applied, presetName)
+        }
         toast(context, message)
     }
 

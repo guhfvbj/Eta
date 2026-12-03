@@ -20,7 +20,7 @@ internal object AgentStateToolCatalog {
                 .put("file", file()).put("offset", JSONObject().put("type", "integer").put("minimum", 0)))
                 .put("required", JSONArray(listOf("file")))))
         if (writable) tools.put(AgentToolSchema.function(WRITE,
-            "Replace a state file at an exact revision from assistant_state_read. SOUL.md requires user approval. Never store credentials.",
+            "Replace a state file at an exact revision from assistant_state_read. SOUL.md and SYSTEM.md require user approval. Never store credentials.",
             JSONObject().put("type", "object").put("properties", JSONObject()
                 .put("file", file()).put("revision", string()).put("content", string()))
                 .put("required", JSONArray(listOf("file", "revision", "content")))))

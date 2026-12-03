@@ -129,6 +129,7 @@ internal fun editableSegmentLabel(segment: SystemPromptSegment): String = when (
     SystemPromptSegment.DEFERRED_TOOLS -> stringResource(R.string.prompt_segment_deferred_tools)
     SystemPromptSegment.OPENVIKING_IDENTITY -> stringResource(R.string.prompt_segment_openviking_identity)
     SystemPromptSegment.OPENVIKING_SOUL -> stringResource(R.string.prompt_segment_openviking_soul)
+    SystemPromptSegment.STATE_SYSTEM -> "SYSTEM.md"
     SystemPromptSegment.STATE_SOUL -> "SOUL.md"
     SystemPromptSegment.STATE_USER -> "USER.md"
     SystemPromptSegment.STATE_HEARTBEAT -> "HEARTBEAT.md"

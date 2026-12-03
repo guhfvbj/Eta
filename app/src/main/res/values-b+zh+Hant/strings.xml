@@ -1714,7 +1714,8 @@
   <string name="prompt_integrity_summary_none">還沒有檢查結果</string>
   <string name="prompt_integrity_title">提示詞完整性</string>
   <string name="prompt_integrity_warning">需要注意：有可疑项</string>
-  <string name="prompt_preset_applied">已應用「%1$s」· v%2$d</string>
+  <string name="prompt_preset_applied">已應用「%1$s」</string>
+  <string name="prompt_preset_applied_unnamed">已應用預設</string>
   <string name="prompt_preset_apply">應用此預設集</string>
   <string name="prompt_preset_apply_here">應用到目前配置</string>
   <string name="prompt_preset_apply_here_hint">將草稿的系統提示詞設定套用到後續對話</string>
@@ -1923,6 +1924,7 @@
     <string name="assistant_run_unavailable">任務未能啟動，請檢查助理是否已開啟或正在執行。</string>
     <string name="assistant_save_error">無法儲存變更。</string>
     <string name="assistant_load_error">無法讀取資料。</string>
+    <string name="assistant_state_system">個人助理的自訂系統指令</string>
     <string name="assistant_state_soul">助理名稱、語氣與風格</string>
     <string name="assistant_state_user">使用者資料與偏好</string>
     <string name="assistant_state_memory">跨會話長期記憶</string>
@@ -1934,6 +1936,7 @@
     <string name="assistant_state_reset">還原預設內容</string>
     <string name="assistant_state_reset_summary">以預設內容取代 %1$s 中已儲存的內容？</string>
     <string name="assistant_state_counts">%1$d 個字元 · %2$d / %3$d 位元組</string>
+    <string name="assistant_state_system_limit">SYSTEM.md 最多允許 %1$d 個字元。</string>
     <string name="assistant_state_soul_limit">人格檔案最多可寫 %1$d 個字元。</string>
     <string name="assistant_schedule_overview">即時排程</string>
     <string name="assistant_goal_new">新增目標</string>

@@ -21,12 +21,13 @@ internal enum class SystemPromptSegment(val id: String, val isDynamic: Boolean =
     DEFERRED_TOOLS("deferred_tools", isDynamic = true),
     OPENVIKING_IDENTITY("openviking_identity", isDynamic = true),
     OPENVIKING_SOUL("openviking_soul", isDynamic = true),
+    STATE_SYSTEM("state_system", isDynamic = true),
     STATE_SOUL("state_soul", isDynamic = true),
     STATE_USER("state_user", isDynamic = true),
     STATE_HEARTBEAT("state_heartbeat", isDynamic = true);
 
     val assistantState: Boolean
-        get() = this == STATE_SOUL || this == STATE_USER || this == STATE_HEARTBEAT
+        get() = this == STATE_SYSTEM || this == STATE_SOUL || this == STATE_USER || this == STATE_HEARTBEAT
 
     val remotePersona: Boolean
         get() = this == OPENVIKING || this == OPENVIKING_IDENTITY || this == OPENVIKING_SOUL

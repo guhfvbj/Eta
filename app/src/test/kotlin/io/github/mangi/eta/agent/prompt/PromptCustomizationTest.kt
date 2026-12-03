@@ -37,6 +37,39 @@ class PromptCustomizationTest {
     }
 
     @Test
+    fun switchingPresetsRetainsHistoryAndManualEditsAndRestoresStillRecordVersions() {
+        val original = PromptCustomization()
+            .edit(enabled = true, segmentOverrides = mapOf("core" to "manual one"), now = 1L)
+            .edit(segmentOverrides = mapOf("core" to "manual two"), now = 2L)
+        val disabled = PromptPreset("disabled", enabled = false, segmentOverrides = mapOf("terminal" to ""))
+        val enabled = PromptPreset("enabled", enabled = true, segmentOverrides = mapOf("web" to "preset web"))
+        var current = original
+        for ((index, preset) in listOf(disabled, enabled, disabled, enabled, enabled).withIndex()) {
+            val now = 10L + index
+            current = PromptPresetRepository.applyPreset(current, preset, now)
+            assertEquals(preset.enabled, current.enabled)
+            assertEquals(preset.segmentOverrides, current.segmentOverrides)
+            assertEquals(now, current.updatedAt)
+            assertEquals(original.version, current.version)
+            assertEquals(original.history, current.history)
+        }
+
+        val edited = current.edit(segmentOverrides = mapOf("core" to "manual three"), now = 20L)
+        val previous = PromptVersionRecord(current.version, current.revision, current.updatedAt, current.enabled,
+            current.segmentOverrides)
+        assertEquals(current.version + 1, edited.version)
+        assertEquals(listOf(previous) + original.history, edited.history)
+        assertEquals(20L, edited.updatedAt)
+
+        val restored = edited.restore(original.history.first(), now = 30L)
+        assertEquals(edited.version + 1, restored.version)
+        assertEquals(original.history.first().segmentOverrides, restored.segmentOverrides)
+        assertEquals(edited.segmentOverrides, restored.history.first().segmentOverrides)
+        assertEquals(edited.history, restored.history.drop(1))
+        assertEquals(30L, restored.updatedAt)
+    }
+
+    @Test
     fun historyRoundTripsAndRestorePreservesDisabledAndEmptyStates() {
         val first = PromptCustomization().edit(segmentOverrides = mapOf("base" to "A", "core" to ""), now = 10L)
         val second = first.edit(enabled = true, segmentOverrides = mapOf("base" to "B"), now = 20L)

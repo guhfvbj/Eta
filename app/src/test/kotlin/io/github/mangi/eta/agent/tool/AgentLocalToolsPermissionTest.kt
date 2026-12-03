@@ -238,29 +238,43 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun soulWriteRequiresAnExplicitSingleUseDecisionAndThenUpdatesTheRealFile() = runBlocking {
+    fun protectedStateWritesRequireAnExplicitSingleUseDecision() = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         AgentStateFilesRepository.init(context)
-        val snapshot = AgentStateFilesRepository.read(AgentStateFile.SOUL)
-        val args = JSONObject().put("file", "SOUL.md").put("revision", snapshot.revision).put("content", "Fixture persona")
-        val tool = "assistant_state_write"
-        fun write(approved: Boolean) = JSONObject(AssistantStateTools.execute(tool, args, writable = true, soulApproved = approved))
-        assertEquals("APPROVAL_REQUIRED", write(false).getString("code"))
-        val gate = ToolApprovalGate(ApprovalGrantStore(context.filesDir))
-        val decision = async(start = CoroutineStart.UNDISPATCHED) {
-            gate.evaluate("soul", "chat", tool, ToolRiskClassifier.classify(tool, args), AgentRunController())
-        }
-        val request = checkNotNull(gate.pending.value)
-        assertFalse(gate.resolve(request.id, ApprovalDecision.ALLOW_ALWAYS))
-        assertTrue(gate.resolve(request.id, ApprovalDecision.ALLOW_ONCE))
-        try {
-            assertTrue(write(decision.await() == ApprovalDecision.ALLOW_ONCE).getBoolean("ok"))
-            val changed = AgentStateFilesRepository.read(AgentStateFile.SOUL)
-            assertEquals("Fixture persona", changed.content)
-            assertEquals("APPROVAL_REQUIRED", write(false).getString("code"))
-        } finally {
-            val current = AgentStateFilesRepository.read(AgentStateFile.SOUL)
-            AgentStateFilesRepository.write(AgentStateFile.SOUL, current.revision, snapshot.content)
+        for (file in listOf(AgentStateFile.SOUL, AgentStateFile.SYSTEM)) {
+            val snapshot = AgentStateFilesRepository.read(file)
+            val args = JSONObject().put("file", file.fileName)
+                .put("revision", snapshot.revision).put("content", "Fixture instructions")
+            val tool = "assistant_state_write"
+            var approvedId: String? = null
+            tools(stateWriteApproved = { it == approvedId }).use { local ->
+                fun write(id: String) = JSONObject(local.execute(
+                    AgentModelClient.ToolCall(id, tool, args.toString()),
+                ).content)
+                assertEquals("APPROVAL_REQUIRED", write("write").getString("code"))
+                val gate = ToolApprovalGate(ApprovalGrantStore(context.filesDir))
+                gate.updateOptionalApprovals(false)
+                val decision = async(start = CoroutineStart.UNDISPATCHED) {
+                    gate.evaluate("state", "chat", tool, ToolRiskClassifier.classify(tool, args), AgentRunController(),
+                        requiredWhenDisabled = true)
+                }
+                val request = checkNotNull(gate.pending.value)
+                assertFalse(gate.resolve(request.id, ApprovalDecision.ALLOW_ALWAYS))
+                assertFalse(gate.resolve(request.id, ApprovalDecision.ALLOW_CONVERSATION))
+                assertTrue(gate.resolve(request.id, ApprovalDecision.ALLOW_ONCE))
+                try {
+                    assertEquals(ApprovalDecision.ALLOW_ONCE, decision.await())
+                    approvedId = "write"
+                    assertEquals("APPROVAL_REQUIRED", write("unapproved").getString("code"))
+                    assertTrue(write("write").getBoolean("ok"))
+                    approvedId = null
+                    assertEquals("Fixture instructions", AgentStateFilesRepository.read(file).content)
+                    assertEquals("APPROVAL_REQUIRED", write("write").getString("code"))
+                } finally {
+                    val current = AgentStateFilesRepository.read(file)
+                    AgentStateFilesRepository.write(file, current.revision, snapshot.content)
+                }
+            }
         }
     }
 
@@ -706,6 +720,7 @@ class AgentLocalToolsPermissionTest {
         guiControl: GuiControlCoordinator.RunControl? = null,
         readOnlyFilesEnabled: () -> Boolean = terminalEnabled,
         unattendedPatrol: Boolean = false,
+        stateWriteApproved: (String) -> Boolean = { false },
     ): AgentLocalTools =
         AgentLocalTools(
             context = RuntimeEnvironment.getApplication() as Context,
@@ -717,6 +732,7 @@ class AgentLocalToolsPermissionTest {
             browserToolsEnabled = browserEnabled,
             memoryToolsEnabled = memoryEnabled,
             memoryWritable = memoryWritable,
+            stateWriteApproved = stateWriteApproved,
             readOnlyOpenViking = readOnlyOpenViking,
             rootAvailable = rootAvailable,
             deviceSensitiveReadToolsEnabled = sensitiveReadEnabled,

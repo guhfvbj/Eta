@@ -35,6 +35,12 @@ internal data class PromptCustomization(
         return if (segmentOverrides == this.segmentOverrides) next else next.recordChange(snapshot(), now)
     }
 
+    fun applyPreset(
+        enabled: Boolean,
+        segmentOverrides: Map<String, String>,
+        now: Long = System.currentTimeMillis(),
+    ): PromptCustomization = copy(enabled = enabled, segmentOverrides = segmentOverrides, updatedAt = now)
+
     fun restore(record: PromptVersionRecord, now: Long = System.currentTimeMillis()): PromptCustomization =
         if (matches(record)) this else copy(
             enabled = record.enabled,
