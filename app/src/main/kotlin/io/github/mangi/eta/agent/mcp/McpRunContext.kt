@@ -35,42 +35,27 @@ internal class McpRunTool(
  * 每个「有可用工具」的 server 折叠成一个动态延迟组（id 取自服务器名称），
  * 未打开的 server 只在组索引里占一行。打开后，快照提供参数文档与转发所用的 schema。
  */
-internal class McpRunSnapshot(
+internal class McpRunSnapshot private constructor(
     val tools: List<McpRunTool>,
+    private val groupIds: Map<String, String>,
 ) : AgentModelClient.DynamicToolGroupProjection {
+    constructor(tools: List<McpRunTool>) : this(tools, assignGroupIds(tools.map { it.server }))
+
     private val byModelName = tools.associateBy(McpRunTool::modelName)
 
-    fun resolve(modelName: String): McpRunTool? = byModelName[modelName]
-
-    private val toolsByServer: Map<String, List<McpRunTool>> = tools.groupBy { it.server.id }
-    private val legacyGroupIds = toolsByServer.keys.associateWith { "mcp:$it" }
-    private val groupIds = assignGroupIds()
-
-    private fun assignGroupIds(): Map<String, String> {
-        val legacyOwners = legacyGroupIds.entries.associate { (serverId, groupId) -> groupId to serverId }
-        fun preservesLegacyIds(serverId: String, groupId: String) = (legacyOwners[groupId] ?: serverId) == serverId
-
-        val baseIds = toolsByServer.mapValues { (serverId, serverTools) ->
-            val slug = serverTools.first().server.name.lowercase().replace(nonSlugChars, "_").trim('_').take(24)
-                .ifEmpty { serverId.filter(Char::isLetterOrDigit).take(8).lowercase().ifBlank { "server" } }
-            "mcp:$slug"
-        }
-        val baseCounts = baseIds.values.groupingBy { it }.eachCount()
-        val uniqueBases = baseIds.filter { (serverId, baseId) ->
-            baseCounts.getValue(baseId) == 1 && preservesLegacyIds(serverId, baseId)
-        }
-        val reserved = uniqueBases.values.toSet()
-        val suffixedIds = (baseIds - uniqueBases.keys).mapValues { (serverId, baseId) ->
-            "${baseId}_${serverId.filter(Char::isLetterOrDigit).take(6).lowercase()}"
-        }
-        val suffixCounts = suffixedIds.values.groupingBy { it }.eachCount()
-        return uniqueBases + suffixedIds.mapValues { (serverId, groupId) ->
-            if (suffixCounts.getValue(groupId) == 1 && groupId !in reserved && preservesLegacyIds(serverId, groupId)) groupId
-            else legacyGroupIds.getValue(serverId)
-        }
+    init {
+        require(byModelName.size == tools.size && byModelName.keys.all(modelNamePattern::matches))
     }
 
-    private val toolGroups = toolsByServer.map { (serverId, serverTools) ->
+    private val byLegacyName = tools.groupBy { legacyModelToolName(it.server.id, it.definition.name) }
+        .filterKeys { it !in byModelName }
+        .mapNotNull { (name, matches) -> matches.singleOrNull()?.let { name to it } }
+        .toMap()
+
+    fun resolve(modelName: String): McpRunTool? = byModelName[modelName] ?: byLegacyName[modelName]
+
+    private val toolAliasesByServer = byLegacyName.entries.groupBy { it.value.server.id }
+    private val toolGroups = tools.groupBy { it.server.id }.map { (serverId, serverTools) ->
         val server = serverTools.first().server
         val groupId = groupIds.getValue(serverId)
         AgentToolGroup(
@@ -83,7 +68,10 @@ internal class McpRunSnapshot(
             },
             toolNames = serverTools.map { it.modelName }.toSet(),
             label = "MCP 服务器「${server.name}」",
-            aliases = setOf(legacyGroupIds.getValue(serverId), server.name, "mcp:${server.name}") - groupId,
+            aliases = setOf("mcp:$serverId", server.name, "mcp:${server.name}") - groupId,
+            toolAliases = toolAliasesByServer[serverId].orEmpty().associate { (legacy, tool) ->
+                legacy to tool.modelName
+            },
         )
     }
 
@@ -126,15 +114,21 @@ internal class McpRunSnapshot(
     companion object {
         /** 组索引一行的工具名摘录上限：索引的价值在短，全量名字交给搜索。 */
         private const val MCP_SUMMARY_TOOL_LIMIT = 6
+        private const val MAX_MODEL_NAME_LENGTH = 64
+        // Keeps UUID group IDs usable and leaves room for a tool name and collision suffix.
+        private const val MAX_SERVER_SLUG_LENGTH = 36
         private val nonSlugChars = Regex("[^a-z0-9]+")
+        private val nonToolNameChars = Regex("[^A-Za-z0-9_-]+")
+        private val legacyNonToolNameChars = Regex("[^A-Za-z0-9_-]")
+        private val modelNamePattern = Regex("[A-Za-z0-9_-]{1,$MAX_MODEL_NAME_LENGTH}")
+        private val serverSlugPattern = Regex("[a-z0-9_-]{1,$MAX_SERVER_SLUG_LENGTH}")
 
         val EMPTY = McpRunSnapshot(emptyList())
         private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val refreshing: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-        suspend fun loadCached(): McpRunSnapshot = McpRunSnapshot(
-            McpServerRepository.enabledServers().flatMap { toolsFor(it, bearerToken = null) },
-        )
+        suspend fun loadCached(): McpRunSnapshot =
+            fromServers(McpServerRepository.enabledServers().map { it to null })
 
         suspend fun load(): McpRunSnapshot {
             val now = System.currentTimeMillis()
@@ -161,23 +155,84 @@ internal class McpRunSnapshot(
                     }
                 }.awaitAll().toMap()
             }
-            val projected = mutableListOf<McpRunTool>()
-            configured.forEach { (configuredServer, bearerToken) ->
+            val projected = configured.map { (configuredServer, bearerToken) ->
                 // An expired cache stays valid for THIS frozen run; refresh it for the next one
                 // instead of putting an MCP round trip in front of the model request.
                 if (needsRefresh(configuredServer, now) && configuredServer.tools.isNotEmpty()) {
                     scheduleRefresh(configuredServer.id)
                 }
-                val server = discovered[configuredServer.id] ?: configuredServer
-                projected += toolsFor(server, bearerToken)
+                (discovered[configuredServer.id] ?: configuredServer) to bearerToken
             }
-            return McpRunSnapshot(projected)
+            return fromServers(projected)
         }
 
-        private fun toolsFor(server: McpServerSetting, bearerToken: String?): List<McpRunTool> =
-            server.activeTools.map { tool ->
-                McpRunTool(modelToolName(server.id, tool.name), server, tool, bearerToken)
+        internal fun fromServers(configured: List<Pair<McpServerSetting, String?>>): McpRunSnapshot {
+            val active = configured.flatMap { (server, token) ->
+                server.activeTools.map { Triple(server, it, token) }
+            }.distinctBy { (server, tool) -> server.id to tool.name }
+            val groupIds = assignGroupIds(active.map { it.first })
+            val candidates = active.associate { (server, tool) ->
+                val slug = groupIds.getValue(server.id).removePrefix("mcp:")
+                val operation = tool.name.replace(nonToolNameChars, "_").trim('_').ifBlank { "tool" }
+                (server.id to tool.name) to "mcp__${slug}__${operation}"
             }
+            val counts = candidates.values.groupingBy { it }.eachCount()
+            val used = candidates.values.filterTo(hashSetOf()) { it.length <= MAX_MODEL_NAME_LENGTH }
+            // Reserve clean names before allocating suffixes in a stable order.
+            val toolOrder = compareBy<Pair<String, String>>({ it.first }, { it.second })
+            val modelNames = candidates.toSortedMap(toolOrder).mapValues { (key, name) ->
+                if (name.length <= MAX_MODEL_NAME_LENGTH && counts.getValue(name) == 1) name
+                else {
+                    val (serverId, toolName) = key
+                    val digest = digest8("$serverId\u0000$toolName").take(6)
+                    generateSequence(1) { it + 1 }.map { attempt ->
+                        val suffix = if (attempt == 1) "_$digest" else "_${digest}__$attempt"
+                        name.take(MAX_MODEL_NAME_LENGTH - suffix.length).trimEnd('_') + suffix
+                    }.first(used::add)
+                }
+            }
+            return McpRunSnapshot(active.map { (server, tool, token) ->
+                McpRunTool(modelNames.getValue(server.id to tool.name), server, tool, token)
+            }, groupIds)
+        }
+
+        private fun assignGroupIds(servers: List<McpServerSetting>): Map<String, String> {
+            val byId = servers.associateBy { it.id }.toSortedMap()
+            val legacyOwners = byId.keys.associateBy { "mcp:$it" }
+            fun preservesLegacyIds(serverId: String, groupId: String) = (legacyOwners[groupId] ?: serverId) == serverId
+            val idParts = byId.keys.associateWith { it.lowercase().filter { ch -> ch in 'a'..'z' || ch in '0'..'9' } }
+            val bases = byId.mapValues { (id, server) ->
+                val slug = server.name.lowercase().replace(nonSlugChars, "_").trim('_').take(24).trimEnd('_')
+                    .ifEmpty { idParts.getValue(id).take(8).ifEmpty { "server" } }
+                "mcp:$slug"
+            }
+            val baseCounts = bases.values.groupingBy { it }.eachCount()
+            val uniqueBases = bases.filter { (id, base) ->
+                baseCounts.getValue(base) == 1 && preservesLegacyIds(id, base)
+            }
+            val suffixed = (bases - uniqueBases.keys).mapValues { (id, base) ->
+                val suffix = idParts.getValue(id).take(6).ifEmpty { digest8(id).take(6) }
+                "${base}_$suffix"
+            }
+            val suffixCounts = suffixed.values.groupingBy { it }.eachCount()
+            val reserved = uniqueBases.values.toSet()
+            val uniqueSuffixes = suffixed.filter { (id, groupId) ->
+                suffixCounts.getValue(groupId) == 1 && groupId !in reserved && preservesLegacyIds(id, groupId)
+            }
+            val assigned = uniqueBases + uniqueSuffixes
+            val used = assigned.values.toMutableSet()
+            return assigned + (bases - assigned.keys).mapValues { (id, base) ->
+                val legacy = "mcp:$id"
+                if (serverSlugPattern.matches(id) && "__" !in id && !id.endsWith('_') && used.add(legacy)) legacy
+                else {
+                    val digest = digest8(id)
+                    generateSequence(1) { it + 1 }.map { attempt ->
+                        val suffix = if (attempt == 1) "_$digest" else "_${digest}_$attempt"
+                        base.take("mcp:".length + MAX_SERVER_SLUG_LENGTH - suffix.length).trimEnd('_') + suffix
+                    }.first { preservesLegacyIds(id, it) && used.add(it) }
+                }
+            }
+        }
 
         private fun needsRefresh(server: McpServerSetting, now: Long): Boolean =
             server.lastProtocolVersion == null ||
@@ -199,20 +254,22 @@ internal class McpRunSnapshot(
             }
         }
 
-        private fun modelToolName(serverId: String, toolName: String): String {
+        internal fun legacyModelToolName(serverId: String, toolName: String): String {
             val serverPart = serverId.filter(Char::isLetterOrDigit).take(8).ifBlank { "server" }
             val normalized = toolName
-                .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                .replace(legacyNonToolNameChars, "_")
                 .trim('_')
                 .take(30)
                 .ifBlank { "tool" }
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest("$serverId\u0000$toolName".toByteArray())
-                .take(4)
-                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+            val digest = digest8("$serverId\u0000$toolName")
             return "mcp_${serverPart}_${normalized}_$digest"
         }
 
+        private fun digest8(value: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(value.toByteArray(Charsets.UTF_8))
+                .take(4)
+                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
     }
 }
 

@@ -67,6 +67,7 @@ class AgentToolGroupsTest {
     fun loadingMcpSearchAppendsDocsAndKeepsPrefixStable() {
         val fixture = tool()
         val snapshot = McpRunSnapshot(listOf(fixture))
+        val legacy = "mcp_f17c3e00_lookup_e30d8e7b"
         val requests = mutableListOf<ProviderRequest>()
         val executed = mutableListOf<String>()
         val result = AgentModelClient.complete(
@@ -78,10 +79,10 @@ class AgentToolGroupsTest {
             provider = provider { request ->
                 requests += request
                 val names = AgentToolDirectory.schemas(request.tools).keys
-                assertFalse(fixture.modelName in names)
+                assertFalse(fixture.modelName in names || legacy in names)
                 assertTrue(AgentToolSearchCatalog.SEARCH in names)
                 when (requests.size) {
-                    1 -> response(AgentToolGroupCatalog.CALL, """{"name":"${fixture.modelName}"}""")
+                    1 -> response(AgentToolGroupCatalog.CALL, """{"name":"$legacy","arguments":{"query":"hello"}}""")
                     2 -> {
                         assertTrue(request.messages.toString().contains("TOOL_NOT_AVAILABLE"))
                         response(AgentToolSearchCatalog.SEARCH, """{"query":"select:${fixture.modelName}"}""")
@@ -90,7 +91,7 @@ class AgentToolGroupsTest {
                         val receipt = JSONObject(request.messages.getJSONObject(request.messages.length() - 1).getString("content"))
                         assertEquals("mcp:fixture", receipt.getJSONArray("matches").getJSONObject(0).getString("group"))
                         assertEquals(fixture.modelName, receipt.getJSONArray("tool_docs").getJSONObject(0).getString("name"))
-                        response(AgentToolGroupCatalog.CALL, """{"name":"${fixture.modelName}","arguments":{"query":"hello"}}""")
+                        response(AgentToolGroupCatalog.CALL, """{"name":"$legacy","arguments":{"query":"hello"}}""")
                     }
                     4 -> response(AgentToolGroupCatalog.USE_GROUP, """{"group":"mcp:${fixture.server.id}"}""")
                     else -> {
@@ -197,6 +198,20 @@ class AgentToolGroupsTest {
     }
 
     @Test
+    fun legacyMcpToolCallsRestoreTheirGroupFromHistory() {
+        val groups = McpRunSnapshot(listOf(tool())).deferredGroups()
+        val legacy = "mcp_f17c3e00_lookup_e30d8e7b"
+        val direct = JSONObject().put("name", legacy).put("arguments", "{}")
+        val forwarded = JSONObject().put("name", AgentToolGroupCatalog.CALL)
+            .put("arguments", JSONObject().put("name", legacy).toString())
+        for (function in listOf(direct, forwarded)) {
+            val history = listOf(AgentModelClient.ConversationMessage("assistant", toolCallsJson = JSONArray()
+                .put(JSONObject().put("id", "old").put("type", "function").put("function", function)).toString()))
+            assertEquals(setOf("mcp:fixture"), AgentToolGroups.openedGroupsFromHistory(history, groups))
+        }
+    }
+
+    @Test
     fun recipesFollowGlobalLoadingModeAndShareTheIndexWithMcp() {
         val store = AgentToolRecipeRepository(temporary.newFolder())
         val recipe = recipe("fixture", "Home Lab")
@@ -293,7 +308,30 @@ class AgentToolGroupsTest {
         assertEquals(withRoot.size, withRoot.map { it.id }.toSet().size)
         assertEquals(RecipeRunSnapshot.groupIds(recipes.map { it.group }),
             RecipeRunSnapshot.groupIds(recipes.reversed().map { it.group }))
-        assertTrue(visible.single { "recipe_other_fixture" in it.toolNames }.id.startsWith("recipe:group__"))
+        val family = visible.single { "recipe_other_fixture" in it.toolNames }
+        assertEquals("recipe:家庭", family.id)
+        val legacy = "recipe:group__a70a77c7"
+        assertTrue(legacy in family.aliases)
+        assertEquals(family, AgentToolGroups.resolveGroup(legacy, visible))
+        val marker = AgentToolGroups.openedGroupsMarker(setOf(legacy))!!
+        val summary = AgentModelClient.ConversationMessage("assistant", marker, contextSummary = true)
+        assertEquals(setOf(family.id), AgentToolGroups.openedGroupsFromHistory(listOf(summary), visible))
+    }
+
+    @Test
+    fun recipeGroupIdsKeepAsciiAndUnicodeSlugsWithDeterministicCollisions() {
+        val groups = listOf("", "Home Lab", "Fixtures", "web", "超星座位", "透明抓包", "家庭 清单", "家庭-清单", "!!!")
+        val ids = RecipeRunSnapshot.groupIds(groups)
+        assertEquals(ids, RecipeRunSnapshot.groupIds(groups.reversed()))
+        assertEquals(mapOf(
+            "" to "recipe:default", "Home Lab" to "recipe:home_lab", "Fixtures" to "recipe:fixtures", "web" to "recipe:web",
+            "超星座位" to "recipe:超星座位", "透明抓包" to "recipe:透明抓包", "家庭 清单" to "recipe:家庭_清单__8892167d",
+            "家庭-清单" to "recipe:家庭_清单__be027ca2", "!!!" to "recipe:group__e84c538e",
+        ), ids)
+        val long = "家庭".repeat(20)
+        assertEquals("recipe:" + "家庭".repeat(12), RecipeRunSnapshot.groupIds(listOf(long)).getValue(long))
+        assertEquals("recipe:home_lab__b1d69fcd",
+            RecipeRunSnapshot.groupIds(listOf("Home-Lab", "Home Lab")).getValue("Home Lab"))
     }
 
     @Test
@@ -333,7 +371,7 @@ class AgentToolGroupsTest {
         systemPrompt = "fixed", browserTools = false, terminalTools = false, contextWindow = 128_000,
     )
     private fun tool() = McpRunTool(
-        "mcp_fixture_lookup_12345678",
+        "mcp__fixture__lookup",
         McpServerSetting("f17c3e00-0000-4000-8000-000000000001", "Fixture", "https://example.invalid/mcp"),
         McpToolDefinition("lookup", inputSchemaJson = """{"type":"object","required":["query"]}"""),
         null,

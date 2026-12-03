@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.tool
 
+import io.github.mangi.eta.agent.mcp.McpToolName
 import io.github.mangi.eta.data.model.ToolRecipeConstants
 
 /**
@@ -42,16 +43,25 @@ internal object AgentToolNaming {
             Face(name.removePrefix(ToolRecipeConstants.TOOL_PREFIX), "技能与扩展")
         } else mcpFace(name) ?: Face(label = name, category = CATEGORY_OTHER)
 
+    private val recipeGroupSuffix = Regex("__[0-9a-f]{8}(?:_[0-9]+)?$")
+    private val mtToolSuffix = Regex("_[0-9a-f]{8}$")
+
+    fun groupDisplayName(id: String, defaultRecipeGroup: () -> String): String? = when {
+        id == ToolRecipeConstants.DEFAULT_GROUP_ID -> defaultRecipeGroup()
+        id.startsWith(ToolRecipeConstants.GROUP_PREFIX) ->
+            id.removePrefix(ToolRecipeConstants.GROUP_PREFIX).replace(recipeGroupSuffix, "")
+        id.startsWith("mcp:") -> id.removePrefix("mcp:")
+        else -> null
+    }
+
     /**
      * MCP 服务器带来的工具（`mt_apk_workspace_open_0659234f` 这种）名字由服务端决定，
      * 没法逐个维护中文名：这里去掉尾部哈希、把下划线换成空格、按前缀归到 MCP 分类。
      */
     private fun mcpFace(name: String): Face? {
-        val mcp = Regex("""^mcp_(.+?)_(.+?)_[0-9a-f]{4,8}$""").matchEntire(name)
-        if (mcp != null) return Face("MCP · " + mcp.groupValues[2].replace('_', ' '), CATEGORY_MCP)
-        val base = name.replace(Regex("_[0-9a-f]{8}$"), "")
-        if (!base.startsWith("mt_") && !name.contains("__")) return null
-        val readable = base.removePrefix("mt_").replace('_', ' ').trim()
+        McpToolName.parse(name)?.let { return Face(it.displayName(), CATEGORY_MCP) }
+        if (!name.startsWith("mt_") && !name.contains("__")) return null
+        val readable = name.removePrefix("mt_").replace(mtToolSuffix, "").replace('_', ' ').trim()
         return Face(label = "MT · " + readable.replaceFirstChar { it.uppercase() }, category = CATEGORY_MCP)
     }
 

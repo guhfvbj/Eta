@@ -4,6 +4,7 @@ import io.github.mangi.eta.agent.model.catalog.AgentPatrolToolCatalog
 import org.json.JSONArray
 import io.github.mangi.eta.agent.tool.AgentLocalTools
 import io.github.mangi.eta.agent.mcp.McpRunTool
+import io.github.mangi.eta.agent.mcp.McpToolName
 import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.data.repository.AgentStateFile
@@ -107,8 +108,8 @@ internal object ToolRiskClassifier {
                 }
             }
             lowerName.startsWith("mcp_") -> {
-                val operation = if (lowerName.startsWith("mcp__")) name.drop(5).substringAfter("__")
-                    else name.drop(4).substringAfter('_').substringBeforeLast('_')
+                val operation = McpToolName.parse(name)?.operation
+                    ?: name.drop(4).substringAfter('_').substringBeforeLast('_')
                 classifyMcp(operation, name, args)
             }
             lowerName in setOf("skills_install_from_github", "skill_github_install", "install_skill", "install_app") ->

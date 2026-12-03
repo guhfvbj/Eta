@@ -265,6 +265,7 @@ internal object AgentModelClient {
             dynamicGroups = dynamicGroups,
             nativeGroups = nativeGroups,
             initialOpened = initialOpened,
+            toolAliasGroups = mcpGroups,
             liveRecipeSchema = if (allowRecipes) {
                 { name ->
                     recipeSnapshot(capabilitiesProvider()).schema(name)?.let { schema ->
@@ -426,7 +427,10 @@ internal object AgentModelClient {
                 projection?.execute(call, ::dispatch) ?: dispatch(call)
             },
             runController = runController,
-            traceFormatter = traceFormatter,
+            traceFormatter = AgentTraceFormatter { group ->
+                AgentToolGroups.resolveGroup(group, AgentToolGroups.groups + mcpGroups + recipes.deferredGroups())?.id
+                    ?: group
+            },
             onEvent = { event ->
                 onEvent(event)
                 if (event is AgentEvent.ContextCompaction &&
@@ -509,8 +513,11 @@ internal object AgentModelClient {
         availableTools: Set<String>,
         recipeGroups: List<AgentToolGroup>,
     ): Set<String> {
-        conversationId?.let(Prefs::nativeToolGroups)?.let { return it.groups }
-        val eligible = (AgentToolGroups.deferredGroups + recipeGroups).filter { it.toolNames.any(availableTools::contains) }
+        val groupCatalog = AgentToolGroups.groups + recipeGroups
+        conversationId?.let(Prefs::nativeToolGroups)?.let { saved ->
+            return saved.groups.mapTo(linkedSetOf()) { AgentToolGroups.resolveGroup(it, groupCatalog)?.id ?: it }
+        }
+        val eligible = groupCatalog.filter { it.deferredByDefault && it.toolNames.any(availableTools::contains) }
             .mapTo(linkedSetOf()) { it.id }
         val used = historyGroups.intersect(eligible)
         val groups = if (history.none { it.role == "user" }) {

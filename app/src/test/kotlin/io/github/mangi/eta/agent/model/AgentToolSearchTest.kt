@@ -31,6 +31,33 @@ class AgentToolSearchTest {
     }
 
     @Test
+    fun canonicalMcpNamesRankByServerAndOperationAndSupportPrefixAndSelect() {
+        val lookup = candidate("mcp__server_one__findUserByName_abcdef", mcp = true)
+        val other = candidate("mcp__github__findUserByName", mcp = true)
+        val list = candidate("mcp__server_one__list_users", mcp = true)
+        val unrelated = candidate("mcp__nuke__lookup", mcp = true)
+        val tools = listOf(unrelated, other, list, lookup)
+        fun matches(query: String) = AgentToolSearch.search(query, tools).map { it.name }
+        assertEquals(listOf(lookup.name), matches("server one find user"))
+        assertEquals(listOf(lookup.name, list.name), matches("server_one"))
+        assertEquals(listOf(other.name, lookup.name), matches("findUserByName"))
+        assertEquals(listOf(other.name), matches("github find user"))
+        assertEquals(listOf(unrelated.name), matches("nuke"))
+        assertEquals(listOf(lookup.name, list.name), matches("mcp__server_one__"))
+        assertEquals(tools.map { it.name }.sorted(), matches("mcp__"))
+        assertEquals(listOf(lookup.name, other.name), matches("select:${lookup.name},${other.name},${lookup.name}"))
+        assertTrue(matches("abcdef").isEmpty())
+    }
+
+    @Test
+    fun selectPrefersExactCaseAndRejectsAmbiguousCaseFoldedNames() {
+        val lower = candidate("mcp__server__read", mcp = true)
+        val upper = candidate("mcp__server__READ", mcp = true)
+        assertEquals(listOf(lower.name), AgentToolSearch.search("select:${lower.name}", listOf(lower, upper)).map { it.name })
+        assertTrue(AgentToolSearch.search("select:mcp__server__Read", listOf(lower, upper)).isEmpty())
+    }
+
+    @Test
     fun supportsMcpPrefixesAndExactSelectWithStableDeduplication() {
         val tools = listOf(candidate("mcp_one_search_12345678", mcp = true), candidate("mcp_two_read_abcdef12", mcp = true))
         assertEquals(listOf(tools[0].name), AgentToolSearch.search("mcp_one_", tools).map { it.name })

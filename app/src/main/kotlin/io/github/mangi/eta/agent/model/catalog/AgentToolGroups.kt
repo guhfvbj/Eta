@@ -17,6 +17,8 @@ internal data class AgentToolGroup(
     val deferredByDefault: Boolean = true,
     val label: String = id,
     val aliases: Set<String> = emptySet(),
+    // Historical name to canonical name. Tool declarations use toolNames.
+    val toolAliases: Map<String, String> = emptyMap(),
 )
 
 internal object AgentToolGroups {
@@ -95,6 +97,9 @@ internal object AgentToolGroups {
     fun groupOfTool(name: String, extraGroups: List<AgentToolGroup> = emptyList()): String? =
         groupByTool[name] ?: extraGroups.firstOrNull { name in it.toolNames }?.id
 
+    fun resolveToolAlias(name: String, extraGroups: List<AgentToolGroup>): String? =
+        extraGroups.singleOrNull { name in it.toolAliases }?.toolAliases?.get(name)
+
     fun resolveGroup(key: String?, groups: Collection<AgentToolGroup>): AgentToolGroup? =
         groups.firstOrNull { it.id == key } ?: groups.singleOrNull { key in it.aliases }
 
@@ -105,7 +110,9 @@ internal object AgentToolGroups {
     }
 
     fun deferredGroupsOf(toolNames: Collection<String>, extraGroups: List<AgentToolGroup> = emptyList()): Set<String> =
-        toolNames.mapNotNullTo(linkedSetOf()) { groupOfTool(it, extraGroups) } - BASIC_GROUP.id
+        toolNames.mapNotNullTo(linkedSetOf()) { name ->
+            groupOfTool(name, extraGroups) ?: resolveToolAlias(name, extraGroups)?.let { groupOfTool(it, extraGroups) }
+        } - BASIC_GROUP.id
 
     const val INDEX_HEADING = "Deferred tool groups"
 

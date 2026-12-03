@@ -67,6 +67,7 @@ class McpRunContextTest {
         assertEquals(96, snapshot.tools.size)
         assertEquals(expected, snapshot.tools.map { it.server.id to it.definition.name })
         assertEquals(96, snapshot.tools.map { it.modelName }.toSet().size)
+        assertEquals("mcp__server_one__read_one_1", snapshot.tools.first().modelName)
         assertEquals("three", snapshot.tools[63].server.id)
         assertEquals("three", snapshot.tools[64].server.id)
         assertEquals("four", snapshot.tools[72].server.id)
@@ -142,6 +143,79 @@ class McpRunContextTest {
     }
 
     @Test
+    fun modelNamesUseGroupSlugsAndResolveLegacyNames() {
+        val nuke = modelServer("556067a3-0000-4000-8000-000000000001", "Nuke", "findUserByName")
+        val github = modelServer("github-id", "GitHub", "create_branch")
+        val firecrawl = modelServer("fire-id", "Firecrawl", "firecrawl_scrape")
+        val unicode = modelServer("ABCDEF01-0000-4000-8000-000000000002", "工具！", "查找")
+        val snapshot = McpRunSnapshot.fromServers(listOf(nuke, github, firecrawl, unicode).map { it to null })
+        assertEquals(listOf(
+            "mcp__nuke__findUserByName", "mcp__github__create_branch", "mcp__firecrawl__firecrawl_scrape",
+            "mcp__abcdef01__tool",
+        ), snapshot.tools.map { it.modelName })
+        val legacy = "mcp_556067a3_findUserByName_fc2943b0"
+        assertEquals(legacy, McpRunSnapshot.legacyModelToolName(nuke.id, "findUserByName"))
+        assertEquals(snapshot.tools.first(), snapshot.resolve(legacy))
+        assertEquals(setOf("mcp:nuke"), AgentToolGroups.deferredGroupsOf(listOf(legacy), snapshot.deferredGroups()))
+    }
+
+    @Test
+    fun toolCollisionsAndTruncationAreStableAndReserveCleanNames() {
+        val longTool = "read_" + "query".repeat(15)
+        val first = modelServer("12345678-0000-4000-8000-000000000001", "Server One",
+            "read.item", "read item", "read_item_222827", longTool)
+        val second = modelServer("abcdef01-0000-4000-8000-000000000002", "Server One", "read.item")
+
+        fun snapshot(vararg servers: McpServerSetting) = McpRunSnapshot.fromServers(servers.map { it to null })
+        fun modelNames(snapshot: McpRunSnapshot) =
+            snapshot.tools.associate { (it.server.id to it.definition.name) to it.modelName }
+
+        val original = snapshot(first, second)
+        val names = modelNames(original)
+        assertEquals(names, modelNames(snapshot(second, first.copy(tools = first.tools.reversed()))))
+        assertEquals(names.size, names.values.toSet().size)
+        assertTrue(names.values.all { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) })
+        assertEquals("mcp__server_one_123456__read_item_222827__2", names[first.id to "read.item"])
+        assertEquals("mcp__server_one_123456__read_item_288570", names[first.id to "read item"])
+        assertEquals("mcp__server_one_123456__read_item_222827", names[first.id to "read_item_222827"])
+        assertEquals("mcp__server_one_abcdef__read_item", names[second.id to "read.item"])
+        val truncated = names.getValue(first.id to longTool)
+        assertEquals(64, truncated.length)
+        assertTrue(truncated.endsWith("_532f44"))
+        original.deferredGroups().forEach { group ->
+            assertTrue(group.toolNames.all { it.startsWith("mcp__${group.id.removePrefix("mcp:")}__") })
+        }
+    }
+
+    @Test
+    fun abnormalServerIdsStillProduceBoundedAsciiSlugs() {
+        val common = "12345678" + "a".repeat(80)
+        val servers = listOf(modelServer(common + "一", "工具", "lookup"), modelServer(common + "二", "工具", "lookup"))
+        val snapshot = McpRunSnapshot.fromServers(servers.map { it to null })
+        val groups = snapshot.deferredGroups()
+        assertEquals(2, groups.map { it.id }.distinct().size)
+        groups.forEach { group ->
+            val slug = group.id.removePrefix("mcp:")
+            assertTrue(slug.matches(Regex("[a-z0-9_-]{1,36}")))
+            assertEquals("mcp__${slug}__lookup", group.toolNames.single())
+        }
+    }
+
+    @Test
+    fun equalDigestsGetUniqueCanonicalNamesAndDoNotExposeAmbiguousLegacyAliases() {
+        val server = modelServer("collision-id", "Collision", "lookup!!&: ", "lookup@=/,^")
+        val snapshot = McpRunSnapshot.fromServers(listOf(server to null))
+        val reversed = McpRunSnapshot.fromServers(listOf(server.copy(tools = server.tools.reversed()) to null))
+        assertEquals(listOf("mcp__collision__lookup_6c8594", "mcp__collision__lookup_6c8594__2"),
+            snapshot.tools.map { it.modelName })
+        assertEquals(snapshot.tools.map { it.modelName }, reversed.tools.reversed().map { it.modelName })
+        val legacy = "mcp_collisio_lookup_6c8594d7"
+        snapshot.tools.forEach { assertEquals(legacy, McpRunSnapshot.legacyModelToolName(server.id, it.definition.name)) }
+        assertEquals(null, snapshot.resolve(legacy))
+        assertTrue(AgentToolGroups.deferredGroupsOf(listOf(legacy), snapshot.deferredGroups()).isEmpty())
+    }
+
+    @Test
     fun firstDiscoveryRunsEnabledServersInParallel() = runBlocking {
         val arrivals = CountDownLatch(2)
         val concurrent = AtomicBoolean(true)
@@ -162,6 +236,7 @@ class McpRunContextTest {
             assertTrue(concurrent.get())
             assertEquals(listOf("first", "second"), snapshot.tools.map { it.server.id })
             assertEquals(listOf("mcp:first", "mcp:second"), snapshot.deferredGroups().map { it.id })
+            assertEquals(listOf("mcp__first__lookup", "mcp__second__lookup"), snapshot.tools.map { it.modelName })
         } finally {
             first.stop(0)
             second.stop(0)
@@ -242,7 +317,9 @@ class McpRunContextTest {
             try {
                 targets.forEachIndexed { index, tool ->
                     assertTrue(executor.contains(tool.modelName))
-                    val result = executor.execute(AgentModelClient.ToolCall("late-$index", tool.modelName, "{}"))
+                    val name = if (index == 0) McpRunSnapshot.legacyModelToolName(tool.server.id, tool.definition.name)
+                        else tool.modelName
+                    val result = executor.execute(AgentModelClient.ToolCall("late-$index", name, "{}"))
                     val payload = JSONObject(result.content)
                     assertTrue(payload.getBoolean("ok"))
 
@@ -353,6 +430,12 @@ class McpRunContextTest {
             server.stop(0)
         }
     }
+
+    private fun modelServer(id: String, label: String, vararg tools: String) = McpServerSetting(
+        id, label, "https://example.invalid/mcp",
+        tools = tools.map { McpToolDefinition(it, inputSchemaJson = """{"type":"object"}""") },
+        enabledToolNames = tools.toSet(),
+    )
 
     private suspend fun storeLargeCatalog(url: String = "https://example.invalid/mcp"): List<McpServerSetting> =
         listOf("one", "two", "three", "four").map { id ->

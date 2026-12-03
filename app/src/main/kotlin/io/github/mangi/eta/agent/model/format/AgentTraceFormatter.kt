@@ -7,11 +7,13 @@ import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
 import io.github.mangi.eta.agent.overlay.toolDisplayNameResource
 import androidx.annotation.StringRes
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.mcp.McpToolName
 import io.github.mangi.eta.agent.imagegen.GeneratedImageActivityPayload
 import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
 import io.github.mangi.eta.agent.subagent.SubagentProfile
+import io.github.mangi.eta.agent.tool.AgentToolNaming
 import io.github.mangi.eta.core.AppStrings
 import java.net.URI
 import java.util.Locale
@@ -24,15 +26,19 @@ import io.github.mangi.eta.agent.model.catalog.AgentTerminalToolCatalog
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 
 /** 工具摘要面向用户展示，不包含敏感参数；终端命令通过独立字段提供给用户核对。 */
-internal class AgentTraceFormatter {
+internal class AgentTraceFormatter(private val resolveGroupId: (String) -> String = { it }) {
     fun summarizeArguments(toolCall: AgentModelClient.ToolCall): String =
         when (toolCall.name) {
             AgentToolGroupCatalog.USE_GROUP -> runCatching { JSONObject(toolCall.argumentsJson).optString("group") }
                 .getOrNull()?.takeIf(String::isNotBlank)?.let { group ->
-                    if (group == ToolRecipeConstants.DEFAULT_GROUP_ID) {
+                    val id = resolveGroupId(group)
+                    AgentToolNaming.groupDisplayName(id) {
                         AppStrings.get(R.string.recipe_group_default, "默认分组")
-                    } else group
+                    } ?: id
                 } ?: AppStrings.get(R.string.tool_tools_use_group, "加载工具组")
+            AgentToolGroupCatalog.CALL -> AgentToolGroupCatalog.target(toolCall)?.let { target ->
+                McpToolName.parse(target.name)?.displayName()
+            } ?: AppStrings.get(R.string.tool_tool_call, "调用延迟工具")
             in AgentRecipeToolCatalog.names -> toolDisplayNameResource(toolCall.name)?.let { AppStrings.get(it, toolCall.name) }
                 ?: toolCall.name
             AgentToolSearchCatalog.SEARCH -> AppStrings.get(R.string.tool_tools_search, "搜索工具")
@@ -130,7 +136,8 @@ internal class AgentTraceFormatter {
             "skills_inspect_github" -> AppStrings.get(R.string.trace_arg_skills_inspect_github, "查看技能详情")
             "skills_install_from_github" -> AppStrings.get(R.string.trace_arg_skills_install_from_github, "安装技能")
             else -> {
-                val label = toolCall.name.takeIf { it.startsWith(ToolRecipeConstants.TOOL_PREFIX) }
+                val label = McpToolName.parse(toolCall.name)?.displayName()
+                    ?: toolCall.name.takeIf { it.startsWith(ToolRecipeConstants.TOOL_PREFIX) }
                     ?.removePrefix(ToolRecipeConstants.TOOL_PREFIX)
                     ?: DEVICE_ACTION_LABELS[toolCall.name]?.resolve()
                     ?: AgentPhoneToolCatalog.entries.firstOrNull { it.name == toolCall.name }?.title

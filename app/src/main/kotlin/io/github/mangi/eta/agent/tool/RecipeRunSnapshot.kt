@@ -8,6 +8,7 @@ import io.github.mangi.eta.data.model.ToolRecipe
 import io.github.mangi.eta.data.model.ToolRecipeConstants
 import io.github.mangi.eta.data.repository.AgentToolRecipeRepository
 import java.security.MessageDigest
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,6 +21,7 @@ internal class RecipeRunSnapshot private constructor(
     private val visible = eligible.sortedWith(compareByDescending<ToolRecipe> { it.updatedAtMillis }.thenBy { it.name })
         .take(ToolRecipeConstants.MAX_VISIBLE_RECIPES)
     private val visibleSchemas = visible.associate { it.modelToolName to it.toSchema() }
+    private val legacyIds = allocateGroupIds(allGroups, legacyNonSlugChars)
     private val groups = groupIds(allGroups).entries.mapNotNull { (name, id) ->
         val recipes = visible.filter { it.group == name }
         if (recipes.isEmpty()) return@mapNotNull null
@@ -31,7 +33,7 @@ internal class RecipeRunSnapshot private constructor(
             label = label,
             summary = AgentToolGroups.recipeSummary(label, toolNames),
             toolNames = toolNames,
-            aliases = if (name.isEmpty()) emptySet() else setOf(name, "$GROUP_PREFIX$name") - id,
+            aliases = if (name.isEmpty()) emptySet() else setOf(name, "$GROUP_PREFIX$name", legacyIds.getValue(name)) - id,
         )
     }
 
@@ -51,7 +53,8 @@ internal class RecipeRunSnapshot private constructor(
     companion object {
         private const val GROUP_PREFIX = ToolRecipeConstants.GROUP_PREFIX
         private const val DEFAULT_ID = ToolRecipeConstants.DEFAULT_GROUP_ID
-        private val nonSlugChars = Regex("[^a-z0-9]+")
+        private val nonSlugChars = Regex("[^\\p{L}\\p{N}]+")
+        private val legacyNonSlugChars = Regex("[^a-z0-9]+")
         val EMPTY = RecipeRunSnapshot(emptyList(), emptyList())
 
         fun load(
@@ -69,11 +72,16 @@ internal class RecipeRunSnapshot private constructor(
         }
 
         /** Allocate IDs from all stored groups so permission changes leave the IDs stable. */
-        fun groupIds(groups: Collection<String>): Map<String, String> {
+        fun groupIds(groups: Collection<String>): Map<String, String> = allocateGroupIds(groups, nonSlugChars)
+
+        private fun allocateGroupIds(groups: Collection<String>, nonSlugChars: Regex): Map<String, String> {
             val bases = groups.toSortedSet().associateWith { group ->
                 if (group == ToolRecipeConstants.DEFAULT_GROUP) DEFAULT_ID else
-                    group.lowercase().replace(nonSlugChars, "_").trim('_').take(24).trimEnd('_')
-                        .takeIf(String::isNotEmpty)?.let { "$GROUP_PREFIX$it" }
+                    group.lowercase(Locale.ROOT).replace(nonSlugChars, "_").trim('_').let { slug ->
+                        val length = Character.codePointCount(slug, 0, slug.length).coerceAtMost(24)
+                        val end = Character.offsetByCodePoints(slug, 0, length)
+                        slug.substring(0, end).trimEnd('_').takeIf(String::isNotEmpty)?.let { "$GROUP_PREFIX$it" }
+                    }
             }
             val counts = bases.values.groupingBy { it }.eachCount()
             val used = mutableSetOf(DEFAULT_ID)

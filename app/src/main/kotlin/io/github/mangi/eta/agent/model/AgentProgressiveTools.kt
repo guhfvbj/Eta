@@ -22,6 +22,7 @@ internal class AgentProgressiveTools(
     private val nativeGroups: Set<String>,
     initialOpened: Set<String>,
     private val liveRecipeSchema: ((String) -> JSONObject?)? = null,
+    private val toolAliasGroups: List<AgentToolGroup> = dynamicGroups,
 ) {
     private val searchEnabled = mode == Prefs.Keys.TOOL_LOADING_MODE_SEARCH
     private val progressive = mode != Prefs.Keys.TOOL_LOADING_MODE_OFF
@@ -92,7 +93,12 @@ internal class AgentProgressiveTools(
             AgentToolSearchCatalog.SEARCH -> if (searchEnabled) discover(call, ::search)
                 else result(error("TOOL_NOT_AVAILABLE", "Tool search is disabled for this run."))
             AgentToolGroupCatalog.CALL -> {
-                val target = AgentToolGroupCatalog.target(call)
+                val target = AgentToolGroupCatalog.target(call)?.let { requested ->
+                    val name = requested.name
+                    val canonical = if (name in deferred || name in native) null
+                        else AgentToolGroups.resolveToolAlias(name, toolAliasGroups)
+                    canonical?.let { requested.copy(name = it) } ?: requested
+                }
                 if (target == null) {
                     result(error("INVALID_TOOL_ARGUMENTS", "Provide a tool name and an arguments object."))
                 } else {

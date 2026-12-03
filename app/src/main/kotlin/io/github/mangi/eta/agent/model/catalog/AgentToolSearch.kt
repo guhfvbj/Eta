@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.catalog
 
+import io.github.mangi.eta.agent.mcp.McpToolName
 import io.github.mangi.eta.data.model.ToolRecipeConstants
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,7 +16,6 @@ import org.json.JSONObject
  */
 internal object AgentToolSearch {
     const val DEFAULT_RESULTS = 5
-    private val MCP_NAME = Regex("""^mcp_(.+?)_(.+?)_[0-9a-f]{4,8}$""")
     private val CAMEL_ACRONYM = Regex("([A-Z]+)([A-Z][a-z])")
     private val CAMEL_BOUNDARY = Regex("([a-z0-9])([A-Z])")
     private val WORD_BOUNDARY = Regex("[\\s_.-]+")
@@ -49,9 +49,9 @@ internal object AgentToolSearch {
 
     private fun tokenize(candidate: Candidate): Tokenized {
         val name = candidate.name
-        val mcpMatch = if (candidate.mcp) MCP_NAME.find(name) else null
-        return if (mcpMatch != null) {
-            val (server, tool) = mcpMatch.destructured
+        val mcpName = if (candidate.mcp) McpToolName.parse(name) else null
+        return if (mcpName != null) {
+            val (server, tool) = mcpName
             val coarse = listOf(server.lowercase(), tool.lowercase())
             val parts = listOf(server, tool).flatMap(::parts)
             Tokenized(coarse, parts, parts.joinToString(" "), mcp = true)
@@ -80,11 +80,13 @@ internal object AgentToolSearch {
         val limit = maxResults.coerceIn(1, 20)
         val select = Regex("""^select:(.+)$""", RegexOption.IGNORE_CASE).find(query.trim())
         if (select != null) {
-            val byName = candidates.associateBy { it.name.lowercase() }
+            val byName = candidates.associateBy { it.name }
+            val byLowerName = candidates.groupBy { it.name.lowercase() }
             return select.groupValues[1].split(',')
                 .mapNotNull { requested ->
-                    val name = requested.trim().lowercase()
-                    byName[name]?.let { Hit(it.name, it.groupId, Int.MAX_VALUE) }
+                    val name = requested.trim()
+                    val match = byName[name] ?: byLowerName[name.lowercase()]?.singleOrNull()
+                    match?.let { Hit(it.name, it.groupId, Int.MAX_VALUE) }
                 }
                 .distinctBy { it.name }
                 .take(limit)
@@ -95,6 +97,7 @@ internal object AgentToolSearch {
         if (text.startsWith("mcp_") || text.startsWith(ToolRecipeConstants.TOOL_PREFIX)) {
             val prefixHits = candidates
                 .filter { it.name.lowercase().startsWith(text) }
+                .sortedBy { it.name }
                 .take(limit)
                 .map { Hit(it.name, it.groupId, Int.MAX_VALUE) }
             if (prefixHits.isNotEmpty()) return prefixHits

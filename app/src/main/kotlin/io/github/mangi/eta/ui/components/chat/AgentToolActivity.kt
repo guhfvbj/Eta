@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.browser.BrowserSessionSnapshot
+import io.github.mangi.eta.agent.overlay.toolActivityDisplayName
 import io.github.mangi.eta.agent.overlay.toolDisplayName
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
@@ -146,7 +147,7 @@ internal fun ToolActivityRow(
         null
     }
     val failed = message.status == ToolActivityStatusUi.Failed
-    val title = message.argumentsSummary.ifBlank { toolDisplayName(message.toolName) }
+    val title = toolActivityDisplayName(message.toolName, message.argumentsSummary)
     val outcome = remember(message.status, message.resultSummary) { message.outcomeLine() }
     val browserLine = browserSnapshot?.let { snapshot ->
         when {
@@ -267,6 +268,7 @@ internal fun ToolGroupRow(
         pluralStringResource(R.plurals.tool_group_calls, group.calls.size, group.calls.size)
     val subtitle = when {
         running -> latest.argumentsSummary.takeIf(String::isNotBlank)
+            ?.let { toolActivityDisplayName(latest.toolName, it) }
         group.failedCount > 0 -> pluralStringResource(
             R.plurals.work_summary_failed,
             group.failedCount,

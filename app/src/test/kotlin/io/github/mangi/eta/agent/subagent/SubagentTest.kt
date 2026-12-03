@@ -658,6 +658,16 @@ class SubagentTest {
         assertFalse(requests.single().messages.toString().contains(first.modelName))
     }
 
+    @Test
+    fun childToolAllowlistRecognizesLegacyMcpNames() {
+        val legacy = McpRunSnapshot.legacyModelToolName(first.server.id, first.definition.name)
+        val executor = subagentExecutor("legacy-mcp-allowlist", provider { request ->
+            assertEquals(setOf(first.modelName), request.tools.toolNames())
+            response()
+        })
+        executeSubagent(executor, tools = listOf(legacy))
+    }
+
     private fun subagentExecutor(
         conversationKey: String,
         provider: AgentProviderClient,

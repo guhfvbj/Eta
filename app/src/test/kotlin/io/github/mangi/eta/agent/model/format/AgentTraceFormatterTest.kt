@@ -6,10 +6,40 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 
 class AgentTraceFormatterTest {
     private val formatter = AgentTraceFormatter()
+
+    @Test
+    fun mcpArgumentsSummariesUseReadableNamesWithoutExposingArguments() {
+        val canonical = "mcp__server_one__findUserByName_abcdef__2"
+        val legacy = "mcp_556067a3_findUserByName_693f5160"
+        val arguments = """{"token":"private marker"}"""
+        assertEquals("server one · findUserByName",
+            formatter.summarizeArguments(AgentModelClient.ToolCall("mcp", canonical, arguments)))
+        assertEquals("MCP · findUserByName",
+            formatter.summarizeArguments(AgentModelClient.ToolCall("mcp", legacy, arguments)))
+        val wrapper = """{"name":"$canonical","arguments":$arguments}"""
+        assertEquals("server one · findUserByName",
+            formatter.summarizeArguments(AgentModelClient.ToolCall("mcp", AgentToolGroupCatalog.CALL, wrapper)))
+    }
+
+    @Test
+    fun groupArgumentsSummariesUseReadableIdsAndResolveHistoricalAliases() {
+        val legacy = "recipe:group__a70a77c7"
+        val withLookup = AgentTraceFormatter { if (it == legacy) "recipe:家庭" else it }
+        fun call(group: String) =
+            AgentModelClient.ToolCall("group", AgentToolGroupCatalog.USE_GROUP, """{"group":"$group"}""")
+
+        assertEquals("家庭", formatter.summarizeArguments(call("recipe:家庭")))
+        assertEquals("github", formatter.summarizeArguments(call("mcp:github")))
+        assertEquals("默认分组", formatter.summarizeArguments(call("recipe:default")))
+        assertEquals("web", formatter.summarizeArguments(call("web")))
+        assertEquals("group", formatter.summarizeArguments(call(legacy)))
+        assertEquals("家庭", withLookup.summarizeArguments(call(legacy)))
+    }
 
     @Test
     fun currentContextIsPresentedAsTimeAndLocationWithoutRequiringAnOkField() {

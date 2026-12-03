@@ -108,7 +108,11 @@ internal class SubagentExecutor(
             priorHistory = emptyList()
         }
 
-        val profile = entry.profile
+        fun canonicalToolName(name: String) = mcpSnapshot.resolve(name)?.modelName ?: name
+        val profile = entry.profile.copy(
+            explicitTools = entry.profile.explicitTools?.mapTo(linkedSetOf(), ::canonicalToolName),
+            disallowedTools = entry.profile.disallowedTools.mapTo(linkedSetOf(), ::canonicalToolName),
+        )
         val subagentId = entry.subagentId
         val childController = AgentRunController()
         val controllerBinding = parentController.register(childController::cancel)

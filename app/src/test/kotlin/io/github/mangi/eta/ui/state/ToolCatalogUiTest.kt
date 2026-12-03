@@ -12,9 +12,11 @@ import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolGroups
+import io.github.mangi.eta.agent.overlay.toolActivityDisplayName
 import io.github.mangi.eta.agent.overlay.toolDisplayName
 import io.github.mangi.eta.agent.overlay.toolDisplayNameResource
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
+import io.github.mangi.eta.agent.tool.AgentToolNaming
 import io.github.mangi.eta.agent.tool.RootRequirement
 import io.github.mangi.eta.data.model.ToolRecipeConstants
 import io.github.mangi.eta.config.Prefs
@@ -87,7 +89,26 @@ class ToolCatalogUiTest {
         assertEquals(Icons.Rounded.Language, iconForTool("browser_use"))
         assertEquals(Icons.AutoMirrored.Rounded.Article, iconForTool("fetch_url"))
         assertEquals(Icons.Rounded.Extension, iconForTool("mcp_server_search_012345"))
+        assertEquals(Icons.Rounded.Extension, iconForTool("mcp__server_one__search"))
+        assertEquals(Icons.Rounded.Extension, iconForTool("mcp:server_one"))
         assertEquals(Icons.Rounded.Build, iconForTool("unknown_tool"))
+    }
+
+    @Test
+    fun dynamicToolLabelsAreReadableInTheCatalogOverlayAndActivity() {
+        val resources = RuntimeEnvironment.getApplication().resources
+        val canonical = "mcp__server_one__findUserByName_abcdef"
+        val legacy = "mcp_556067a3_findUserByName_693f5160"
+        assertEquals("server one · findUserByName", toolDisplayName(resources, canonical))
+        assertEquals("MCP · findUserByName", toolDisplayName(resources, legacy))
+        assertEquals("server_one", toolDisplayName(resources, "mcp:server_one"))
+        assertEquals("家庭", toolDisplayName(resources, "recipe:家庭"))
+        assertEquals("server one · findUserByName", AgentToolNaming.face(canonical).label)
+        for (name in listOf(canonical, legacy, "mt_workspace_open_0659234f")) {
+            assertEquals(AgentToolNaming.CATEGORY_MCP, AgentToolNaming.face(name).category)
+        }
+        assertEquals("MCP · findUserByName", toolActivityDisplayName(resources, legacy, "准备执行"))
+        assertEquals("group", toolActivityDisplayName(resources, AgentToolGroupCatalog.USE_GROUP, "recipe:group__a70a77c7"))
     }
 
     @Test

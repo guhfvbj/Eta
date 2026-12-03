@@ -6,6 +6,9 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalResources
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.mcp.McpToolName
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
+import io.github.mangi.eta.agent.tool.AgentToolNaming
 
 /** 浮窗只保存语义状态，文案在渲染时根据当前系统语言解析。 */
 internal sealed interface AgentOverlayStatus {
@@ -49,11 +52,23 @@ internal fun AgentOverlayStatus.localizedText(resources: Resources): String = wh
 internal fun toolDisplayName(name: String): String = toolDisplayName(LocalResources.current, name)
 
 internal fun toolDisplayName(resources: Resources, name: String): String {
-    if (name == ToolRecipeConstants.DEFAULT_GROUP_ID) return resources.getString(R.string.recipe_group_default)
-    if (name.startsWith(ToolRecipeConstants.GROUP_PREFIX)) return name.removePrefix(ToolRecipeConstants.GROUP_PREFIX)
+    McpToolName.parse(name)?.let { return it.displayName() }
+    AgentToolNaming.groupDisplayName(name) { resources.getString(R.string.recipe_group_default) }?.let { return it }
     val resource = toolDisplayNameResource(name) ?: return io.github.mangi.eta.agent.model.catalog.AgentPhoneToolCatalog.entries.firstOrNull { it.name == name }?.title
         ?: io.github.mangi.eta.agent.context.PersonalSearchTools.searches.firstOrNull { it.name == name }?.title ?: name.removePrefix(ToolRecipeConstants.TOOL_PREFIX)
     return resources.getString(resource)
+}
+
+@Composable
+internal fun toolActivityDisplayName(name: String, summary: String): String =
+    toolActivityDisplayName(LocalResources.current, name, summary)
+
+internal fun toolActivityDisplayName(resources: Resources, name: String, summary: String): String {
+    McpToolName.parse(name)?.let { return it.displayName() }
+    if (name == AgentToolGroupCatalog.USE_GROUP && summary.isNotBlank()) {
+        return AgentToolNaming.groupDisplayName(summary) { resources.getString(R.string.recipe_group_default) } ?: summary
+    }
+    return summary.ifBlank { toolDisplayName(resources, name) }
 }
 
 @StringRes
