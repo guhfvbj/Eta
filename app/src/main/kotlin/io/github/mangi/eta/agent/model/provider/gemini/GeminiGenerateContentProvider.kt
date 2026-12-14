@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.provider.gemini
 
+import io.github.mangi.eta.agent.prompt.AgentRequestSnapshot
 import io.github.mangi.eta.agent.model.provider.AgentHttpClient
 import io.github.mangi.eta.agent.model.provider.AgentModelFailure
 import io.github.mangi.eta.agent.model.provider.AgentProviderClient
@@ -36,6 +37,7 @@ internal object GeminiGenerateContentProvider : AgentProviderClient {
         runController: AgentRunController,
         onEvent: (ProviderEvent) -> Unit,
     ): ProviderResponse {
+        AgentRequestSnapshot.capture(request)
         val config = request.effectiveConfig
         val headers = Headers.Builder()
             .apply {
@@ -55,7 +57,13 @@ internal object GeminiGenerateContentProvider : AgentProviderClient {
             tools = request.effectiveTools,
             purpose = request.purpose,
             toolResultImages = request.toolResultImages,
-        ).toString()
+        ).also { body ->
+            request.outputLimit?.let { limit ->
+                val generation = body.optJSONObject("generationConfig") ?: org.json.JSONObject()
+                generation.put("maxOutputTokens", limit.coerceIn(1, 16_384))
+                body.put("generationConfig", generation)
+            }
+        }.toString()
         val httpRequest = Request.Builder()
             .url(url)
             .headers(headers)

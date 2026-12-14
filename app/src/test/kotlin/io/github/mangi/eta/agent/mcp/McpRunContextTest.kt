@@ -1,25 +1,342 @@
 package io.github.mangi.eta.agent.mcp
 
+import android.app.Application
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroups
+import io.github.mangi.eta.data.db.EtaDatabase
+import io.github.mangi.eta.data.model.McpDiscoveryTruncation
 import io.github.mangi.eta.data.model.McpProtocolMode
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
+import io.github.mangi.eta.data.repository.McpServerRepository
 import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], application = Application::class)
 class McpRunContextTest {
+    @Before
+    fun setUp() {
+        EtaDatabase.closeForTests()
+        val context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("eta.db")
+        McpServerRepository.init(context)
+        runBlocking {
+            McpServerRepository.servers().forEach { McpServerRepository.delete(it.id) }
+        }
+    }
+
+    @After
+    fun tearDown() {
+        runBlocking {
+            runCatching { McpServerRepository.servers().forEach { McpServerRepository.delete(it.id) } }
+        }
+        EtaDatabase.closeForTests()
+    }
+
+    @Test
+    fun loadRetainsAllActiveToolsAcrossFourServers() = runBlocking {
+        val servers = storeLargeCatalog()
+        McpServerRepository.add(servers.first().copy(id = "disabled", enabled = false), bearerToken = "")
+
+        val snapshot = McpRunSnapshot.load()
+        val expected = servers.flatMap { server -> server.activeTools.map { server.id to it.name } }
+
+        assertEquals(96, snapshot.tools.size)
+        assertEquals(expected, snapshot.tools.map { it.server.id to it.definition.name })
+        assertEquals(96, snapshot.tools.map { it.modelName }.toSet().size)
+        assertEquals("mcp__server_one__read_one_1", snapshot.tools.first().modelName)
+        assertEquals("three", snapshot.tools[63].server.id)
+        assertEquals("three", snapshot.tools[64].server.id)
+        assertEquals("four", snapshot.tools[72].server.id)
+        val groups = snapshot.deferredGroups()
+        assertEquals(listOf("mcp:server_one", "mcp:server_two", "mcp:server_three", "mcp:server_four"), groups.map { it.id })
+        servers.zip(groups).forEach { (server, group) ->
+            assertEquals(24, group.toolNames.size)
+            assertEquals(snapshot.tools.filter { it.server.id == server.id }
+                .map { it.modelName }.toSet(), group.toolNames)
+        }
+        val lateTools = listOf(snapshot.tools[64], snapshot.tools[71], snapshot.tools[72], snapshot.tools.last())
+        lateTools.forEach { tool -> assertEquals(tool, snapshot.resolve(tool.modelName)) }
+        assertEquals(setOf("mcp:server_three", "mcp:server_four"), AgentToolGroups.deferredGroupsOf(lateTools.map { it.modelName }, groups))
+        assertFalse(snapshot.tools.any { it.definition.name == "disabled_tool" || it.server.id == "disabled" })
+    }
+
+    @Test
+    fun upfrontAndDeferredViewsKeepAllActiveMcpTools() = runBlocking {
+        storeLargeCatalog()
+        val snapshot = McpRunSnapshot.load()
+        val allNames = snapshot.tools.map { it.modelName }
+        fun JSONArray.names() = (0 until length()).map { getJSONObject(it).getJSONObject("function").getString("name") }
+
+        val upfront = JSONArray().also(snapshot::appendModelTools)
+        assertEquals(96, upfront.length())
+        assertEquals(allNames, upfront.names())
+        val withLocal = JSONArray().put(JSONObject().put("function", JSONObject().put("name", "local")))
+        snapshot.appendModelTools(withLocal)
+        assertEquals(listOf("local") + allNames, withLocal.names())
+
+        val permitted = JSONArray().also { snapshot.appendTools(it, openedGroupIds = null) }
+        assertEquals(96, permitted.length())
+        assertEquals(allNames, permitted.names())
+        val opened = snapshot.deferredGroups().mapTo(linkedSetOf()) { it.id }
+        val progressive = JSONArray().also { snapshot.appendTools(it, opened) }
+        assertEquals(96, progressive.length())
+        assertEquals(allNames, progressive.names())
+        val lateOnly = JSONArray().also { snapshot.appendTools(it, setOf("mcp:server_three", "mcp:four")) }
+        assertEquals(allNames.drop(48), lateOnly.names())
+        assertEquals(0, JSONArray().also { snapshot.appendTools(it, emptySet()) }.length())
+    }
+
+    @Test
+    fun deferredGroupIdsUseShortSlugsAndResolveCollisionsIndependentlyOfOrder() {
+        val github = "12345678-0000-4000-8000-000000000001"
+        val nonAscii = "ABCDEF01-0000-4000-8000-000000000002"
+        val hooknext = "33333300-0000-4000-8000-000000000003"
+        val duplicate = "44444400-0000-4000-8000-000000000004"
+        val collidingFirst = "55555500-0000-4000-8000-000000000005"
+        val collidingSecond = "55555500-0000-4000-8000-000000000006"
+        val long = "77777700-0000-4000-8000-000000000007"
+        val definition = McpToolDefinition("lookup", inputSchemaJson = """{"type":"object"}""")
+        val tools = listOf(
+            github to "GitHub", nonAscii to "工具！", hooknext to " HookNext!! ", duplicate to "hooknext",
+            collidingFirst to "Protohub", collidingSecond to "Protohub", long to "abcdefghijklmnopqrstuvwxyz",
+            "---" to "!!!",
+        ).map { (id, name) -> McpRunTool(id, McpServerSetting(id, name, "https://example.invalid/mcp"), definition, null) }
+        val snapshot = McpRunSnapshot(tools)
+        val expected = mapOf(
+            github to "mcp:github", nonAscii to "mcp:abcdef01", hooknext to "mcp:hooknext_333333",
+            duplicate to "mcp:hooknext_444444", collidingFirst to "mcp:$collidingFirst",
+            collidingSecond to "mcp:$collidingSecond", long to "mcp:abcdefghijklmnopqrstuvwx", "---" to "mcp:server",
+        )
+        fun groupsByTool(snapshot: McpRunSnapshot) = snapshot.deferredGroups().associate { it.toolNames.single() to it.id }
+        assertEquals(expected, groupsByTool(snapshot))
+        assertEquals(expected, groupsByTool(McpRunSnapshot(tools.reversed())))
+        val canonical = JSONArray().also { snapshot.appendTools(it, setOf("mcp:github")) }
+        val legacy = JSONArray().also { snapshot.appendTools(it, setOf("mcp:$github")) }
+        assertEquals(github, canonical.getJSONObject(0).getJSONObject("function").getString("name"))
+        assertEquals(canonical.toString(), legacy.toString())
+        assertEquals(canonical.toString(), JSONArray().also { snapshot.appendTools(it, setOf("GitHub")) }.toString())
+        assertEquals(0, JSONArray().also { snapshot.appendTools(it, setOf("Protohub")) }.length())
+    }
+
+    @Test
+    fun modelNamesUseGroupSlugsAndResolveLegacyNames() {
+        val nuke = modelServer("556067a3-0000-4000-8000-000000000001", "Nuke", "findUserByName")
+        val github = modelServer("github-id", "GitHub", "create_branch")
+        val firecrawl = modelServer("fire-id", "Firecrawl", "firecrawl_scrape")
+        val unicode = modelServer("ABCDEF01-0000-4000-8000-000000000002", "工具！", "查找")
+        val snapshot = McpRunSnapshot.fromServers(listOf(nuke, github, firecrawl, unicode).map { it to null })
+        assertEquals(listOf(
+            "mcp__nuke__findUserByName", "mcp__github__create_branch", "mcp__firecrawl__firecrawl_scrape",
+            "mcp__abcdef01__tool",
+        ), snapshot.tools.map { it.modelName })
+        val legacy = "mcp_556067a3_findUserByName_fc2943b0"
+        assertEquals(legacy, McpRunSnapshot.legacyModelToolName(nuke.id, "findUserByName"))
+        assertEquals(snapshot.tools.first(), snapshot.resolve(legacy))
+        assertEquals(setOf("mcp:nuke"), AgentToolGroups.deferredGroupsOf(listOf(legacy), snapshot.deferredGroups()))
+    }
+
+    @Test
+    fun toolCollisionsAndTruncationAreStableAndReserveCleanNames() {
+        val longTool = "read_" + "query".repeat(15)
+        val first = modelServer("12345678-0000-4000-8000-000000000001", "Server One",
+            "read.item", "read item", "read_item_222827", longTool)
+        val second = modelServer("abcdef01-0000-4000-8000-000000000002", "Server One", "read.item")
+
+        fun snapshot(vararg servers: McpServerSetting) = McpRunSnapshot.fromServers(servers.map { it to null })
+        fun modelNames(snapshot: McpRunSnapshot) =
+            snapshot.tools.associate { (it.server.id to it.definition.name) to it.modelName }
+
+        val original = snapshot(first, second)
+        val names = modelNames(original)
+        assertEquals(names, modelNames(snapshot(second, first.copy(tools = first.tools.reversed()))))
+        assertEquals(names.size, names.values.toSet().size)
+        assertTrue(names.values.all { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) })
+        assertEquals("mcp__server_one_123456__read_item_222827__2", names[first.id to "read.item"])
+        assertEquals("mcp__server_one_123456__read_item_288570", names[first.id to "read item"])
+        assertEquals("mcp__server_one_123456__read_item_222827", names[first.id to "read_item_222827"])
+        assertEquals("mcp__server_one_abcdef__read_item", names[second.id to "read.item"])
+        val truncated = names.getValue(first.id to longTool)
+        assertEquals(64, truncated.length)
+        assertTrue(truncated.endsWith("_532f44"))
+        original.deferredGroups().forEach { group ->
+            assertTrue(group.toolNames.all { it.startsWith("mcp__${group.id.removePrefix("mcp:")}__") })
+        }
+    }
+
+    @Test
+    fun abnormalServerIdsStillProduceBoundedAsciiSlugs() {
+        val common = "12345678" + "a".repeat(80)
+        val servers = listOf(modelServer(common + "一", "工具", "lookup"), modelServer(common + "二", "工具", "lookup"))
+        val snapshot = McpRunSnapshot.fromServers(servers.map { it to null })
+        val groups = snapshot.deferredGroups()
+        assertEquals(2, groups.map { it.id }.distinct().size)
+        groups.forEach { group ->
+            val slug = group.id.removePrefix("mcp:")
+            assertTrue(slug.matches(Regex("[a-z0-9_-]{1,36}")))
+            assertEquals("mcp__${slug}__lookup", group.toolNames.single())
+        }
+    }
+
+    @Test
+    fun equalDigestsGetUniqueCanonicalNamesAndDoNotExposeAmbiguousLegacyAliases() {
+        val server = modelServer("collision-id", "Collision", "lookup!!&: ", "lookup@=/,^")
+        val snapshot = McpRunSnapshot.fromServers(listOf(server to null))
+        val reversed = McpRunSnapshot.fromServers(listOf(server.copy(tools = server.tools.reversed()) to null))
+        assertEquals(listOf("mcp__collision__lookup_6c8594", "mcp__collision__lookup_6c8594__2"),
+            snapshot.tools.map { it.modelName })
+        assertEquals(snapshot.tools.map { it.modelName }, reversed.tools.reversed().map { it.modelName })
+        val legacy = "mcp_collisio_lookup_6c8594d7"
+        snapshot.tools.forEach { assertEquals(legacy, McpRunSnapshot.legacyModelToolName(server.id, it.definition.name)) }
+        assertEquals(null, snapshot.resolve(legacy))
+        assertTrue(AgentToolGroups.deferredGroupsOf(listOf(legacy), snapshot.deferredGroups()).isEmpty())
+    }
+
+    @Test
+    fun firstDiscoveryRunsEnabledServersInParallel() = runBlocking {
+        val arrivals = CountDownLatch(2)
+        val concurrent = AtomicBoolean(true)
+        val handler: (HttpExchange) -> Unit = { exchange ->
+            arrivals.countDown()
+            if (!arrivals.await(3, TimeUnit.SECONDS)) concurrent.set(false)
+            exchange.respondDiscovery("lookup")
+        }
+        val first = localServer(handler)
+        val second = localServer(handler)
+        try {
+            for ((id, server) in listOf("first" to first, "second" to second)) {
+                McpServerRepository.add(McpServerSetting(
+                    id, id, server.url(), enabledToolNames = setOf("lookup"),
+                ), bearerToken = "")
+            }
+            val snapshot = McpRunSnapshot.load()
+            assertTrue(concurrent.get())
+            assertEquals(listOf("first", "second"), snapshot.tools.map { it.server.id })
+            assertEquals(listOf("mcp:first", "mcp:second"), snapshot.deferredGroups().map { it.id })
+            assertEquals(listOf("mcp__first__lookup", "mcp__second__lookup"), snapshot.tools.map { it.modelName })
+        } finally {
+            first.stop(0)
+            second.stop(0)
+        }
+    }
+
+    @Test
+    fun expiredCatalogRemainsFrozenWhileRefreshPreservesCurrentToolSelection() = runBlocking {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val service = localServer { exchange ->
+            started.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            exchange.respondDiscovery("cached", "new")
+        }
+        try {
+            McpServerRepository.add(McpServerSetting(
+                "cached", "cached", service.url(),
+                tools = listOf(McpToolDefinition("cached", inputSchemaJson = """{"type":"object"}""")),
+                enabledToolNames = setOf("cached"),
+                lastProtocolVersion = McpProtocolMode.LATEST,
+                toolsExpireAt = 0L,
+            ), bearerToken = "")
+            val cached = McpRunSnapshot.loadCached()
+            assertEquals(listOf("cached"), cached.tools.map { it.definition.name })
+            assertFalse(started.await(100, TimeUnit.MILLISECONDS))
+            val snapshot = McpRunSnapshot.load()
+            assertEquals(listOf("cached"), snapshot.tools.map { it.definition.name })
+            assertEquals(snapshot.deferredGroups(), cached.deferredGroups())
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            McpServerRepository.setToolEnabled("cached", "cached", false)
+            release.countDown()
+            withTimeout(5_000) {
+                while (McpServerRepository.serverById("cached")!!.tools.size != 2) delay(10)
+            }
+            assertTrue(McpServerRepository.serverById("cached")!!.activeTools.isEmpty())
+            assertEquals(listOf("cached"), snapshot.tools.map { it.definition.name })
+        } finally {
+            release.countDown()
+            service.stop(0)
+        }
+    }
+
+    @Test
+    fun discoveryUpdateStoresTruncationWithTheCurrentToolSelection() = runBlocking {
+        val tool = McpToolDefinition("cached", inputSchemaJson = """{"type":"object"}""")
+        val source = McpServerRepository.add(
+            McpServerSetting("truncated", "Truncated", "https://example.invalid/mcp", tools = listOf(tool)),
+            bearerToken = "",
+        )
+        McpServerRepository.setToolEnabled(source.id, tool.name, true)
+        val discovery = source.copy(lastRefreshedAt = 1, toolsTruncationReason = McpDiscoveryTruncation.PAGE_LIMIT)
+        val refreshed = checkNotNull(McpServerRepository.updateDiscovery(source, discovery, null))
+        assertEquals(McpDiscoveryTruncation.PAGE_LIMIT, refreshed.toolsTruncationReason)
+        assertEquals(McpDiscoveryTruncation.PAGE_LIMIT, McpServerRepository.serverById(source.id)?.toolsTruncationReason)
+        assertEquals(listOf(tool), refreshed.activeTools)
+    }
+
+    @Test
+    fun executorCallsLoadedToolsPast64OnStraddlingAndFourthServers() = runBlocking {
+        val requestedMethods = ConcurrentLinkedQueue<String>()
+        val requestedNames = ConcurrentLinkedQueue<String>()
+        val server = localServer { exchange ->
+            val request = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+            requestedMethods.add(request.getString("method"))
+            val name = request.getJSONObject("params").getString("name")
+            requestedNames.add(name)
+            exchange.respond(JSONObject().put("jsonrpc", "2.0").put("id", request.get("id"))
+                .put("result", JSONObject().put("resultType", "complete").put("content", JSONArray()
+                    .put(JSONObject().put("type", "text").put("text", "executed $name")))).toString())
+        }
+        try {
+            storeLargeCatalog(server.url())
+            val snapshot = McpRunSnapshot.load()
+            assertEquals(96, snapshot.tools.size)
+            val targets = listOf(snapshot.tools[64], snapshot.tools[71], snapshot.tools[72], snapshot.tools.last())
+            val executor = McpToolExecutor(snapshot)
+            try {
+                targets.forEachIndexed { index, tool ->
+                    assertTrue(executor.contains(tool.modelName))
+                    val name = if (index == 0) McpRunSnapshot.legacyModelToolName(tool.server.id, tool.definition.name)
+                        else tool.modelName
+                    val result = executor.execute(AgentModelClient.ToolCall("late-$index", name, "{}"))
+                    val payload = JSONObject(result.content)
+                    assertTrue(payload.getBoolean("ok"))
+
+                    assertEquals(tool.server.name, payload.getString("server"))
+                    assertEquals(tool.definition.name, payload.getString("tool"))
+                    assertEquals("executed ${tool.definition.name}", payload.getJSONArray("content").getString(0))
+                }
+                assertEquals(List(targets.size) { "tools/call" }, requestedMethods.toList())
+                assertEquals(targets.map { it.definition.name }, requestedNames.toList())
+            } finally {
+                executor.close()
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test
     fun enabledToolIsActiveRegardlessOfSchemaKeywords() {
         val definition = McpToolDefinition(
@@ -113,6 +430,29 @@ class McpRunContextTest {
         }
     }
 
+    private fun modelServer(id: String, label: String, vararg tools: String) = McpServerSetting(
+        id, label, "https://example.invalid/mcp",
+        tools = tools.map { McpToolDefinition(it, inputSchemaJson = """{"type":"object"}""") },
+        enabledToolNames = tools.toSet(),
+    )
+
+    private suspend fun storeLargeCatalog(url: String = "https://example.invalid/mcp"): List<McpServerSetting> =
+        listOf("one", "two", "three", "four").map { id ->
+            // Server three straddles tool 64; server four starts at tool 73.
+            val active = (1..24).map { index ->
+                McpToolDefinition("read_${id}_$index", inputSchemaJson = """{"type":"object"}""")
+            }
+            McpServerRepository.add(McpServerSetting(
+                id = id,
+                name = "Server $id",
+                url = url,
+                tools = active + McpToolDefinition("disabled_tool", inputSchemaJson = """{"type":"object"}"""),
+                enabledToolNames = active.mapTo(linkedSetOf()) { it.name },
+                lastProtocolVersion = McpProtocolMode.LATEST,
+                toolsExpireAt = Long.MAX_VALUE,
+            ), bearerToken = "")
+        }
+
     private fun localServer(handler: (HttpExchange) -> Unit): HttpServer =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/mcp", handler)
@@ -120,6 +460,16 @@ class McpRunContextTest {
         }
 
     private fun HttpServer.url(): String = "http://127.0.0.1:${address.port}/mcp"
+
+    private fun HttpExchange.respondDiscovery(vararg names: String) {
+        val request = JSONObject(requestBody.bufferedReader().use { it.readText() })
+        val tools = JSONArray(names.map { name ->
+            JSONObject().put("name", name).put("inputSchema", JSONObject().put("type", "object"))
+        })
+        respond(JSONObject().put("jsonrpc", "2.0").put("id", request.get("id"))
+            .put("result", JSONObject().put("resultType", "complete").put("ttlMs", 30_000)
+                .put("tools", tools)).toString())
+    }
 
     private fun HttpExchange.respond(body: String) {
         responseHeaders.set("Content-Type", "application/json")

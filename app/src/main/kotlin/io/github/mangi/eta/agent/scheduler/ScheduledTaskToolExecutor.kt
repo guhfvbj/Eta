@@ -153,7 +153,10 @@ internal class ScheduledTaskToolExecutor(
                 deliveryMode = deliveryMode,
                 showRunningNotification = showRunningNotification,
                 sessionMode = sessionMode,
-                capabilities = ScheduledTaskCapabilities(guiTools = allowGui),
+                capabilities = ScheduledTaskCapabilities(
+                    guiTools = allowGui,
+                    recipeTools = args.optBoolean("allow_recipes", true),
+                ),
                 timeoutSeconds = timeoutSeconds,
                 createdAt = nowMs,
                 updatedAt = nowMs,
@@ -205,9 +208,10 @@ internal class ScheduledTaskToolExecutor(
             sessionMode = if (args.has("session_mode")) {
                 ScheduledTaskSessionMode.fromWireValue(args.optString("session_mode"))
             } else existing.sessionMode,
-            capabilities = if (args.has("allow_gui")) {
-                existing.capabilities.copy(guiTools = args.optBoolean("allow_gui"))
-            } else existing.capabilities,
+            capabilities = existing.capabilities.copy(
+                guiTools = args.optBoolean("allow_gui", existing.capabilities.guiTools),
+                recipeTools = args.optBoolean("allow_recipes", existing.capabilities.recipeTools),
+            ),
             timeoutSeconds = if (args.has("timeout_seconds")) {
                 args.optInt("timeout_seconds", existing.timeoutSeconds)
             } else existing.timeoutSeconds,
@@ -323,6 +327,7 @@ internal class ScheduledTaskToolExecutor(
         .put("show_running_notification", task.showRunningNotification)
         .put("session_mode", task.sessionMode.wireValue)
         .put("allow_gui", task.capabilities.guiTools)
+        .put("allow_recipes", task.capabilities.recipeTools)
         .put("last_status", task.lastStatus?.wireValue ?: "")
         .put("last_summary", task.lastSummary)
         .put("auto_disabled_reason", task.autoDisabledReason ?: "")

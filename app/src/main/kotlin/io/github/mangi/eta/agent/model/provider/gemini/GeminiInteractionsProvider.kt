@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.provider.gemini
 
+import io.github.mangi.eta.agent.prompt.AgentRequestSnapshot
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
@@ -31,6 +32,7 @@ internal object GeminiInteractionsProvider : AgentProviderClient {
         runController: AgentRunController,
         onEvent: (ProviderEvent) -> Unit,
     ): ProviderResponse {
+        AgentRequestSnapshot.capture(request)
         val config = request.effectiveConfig
         val headers = Headers.Builder()
             .apply {
@@ -41,8 +43,9 @@ internal object GeminiInteractionsProvider : AgentProviderClient {
             }.build()
         val httpRequest = Request.Builder().url(ProviderUrls.geminiInteractionsUrl(config.baseUrl))
             .headers(headers)
-            .post(GeminiInteractionsRequest.build(config, request.messages, request.effectiveTools, request.purpose)
-                .toString().toRequestBody(jsonMediaType))
+            .post(GeminiInteractionsRequest.build(
+                config, request.messages, request.effectiveTools, request.purpose, request.outputLimit,
+            ).toString().toRequestBody(jsonMediaType))
             .build()
         val call = AgentHttpClient.modelClient(request.purpose).newCall(httpRequest)
         val binding = runController.register { call.cancel() }

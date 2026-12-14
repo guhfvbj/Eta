@@ -1,6 +1,7 @@
 package io.github.mangi.eta.agent.tool
 
 import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolCatalog
 import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
 import org.json.JSONArray
@@ -17,6 +18,7 @@ class AgentToolRequirementsTest {
         val tools = catalog(root = true)
             .also { CharacterMemoryTools.appendSchemas(it) }
             .also { ImageGenToolCatalog.appendTo(it) }
+            .also { AgentRecipeToolCatalog.appendTo(it, recipeGroupsDeferred = false) }
         val executionOnly = setOf("input_text", "replace_text", "clear_text", "paste_text") +
             AgentConsolidatedTools.legacyToolNames
         assertEquals(AgentToolRequirements.toolNames - executionOnly, tools.names())
@@ -106,6 +108,7 @@ class AgentToolRequirementsTest {
         terminalTools = true, browserTools = true, deviceDirectTools = true,
         deviceSensitiveReadTools = true, deviceSensitiveActionTools = true,
         skillGitHubDiscovery = true, skillGitHubInstall = true, memoryTools = true,
+        openVikingTools = io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog.names,
         capabilities = AgentToolCapabilities(rootAvailable = root),
     )
 

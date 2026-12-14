@@ -16,6 +16,7 @@ import org.json.JSONTokener
  * 持久层保持既有序列化字段兼容，运行期回放载荷、签名、瞬态屏幕文本与内联图片绝不写入持久记录。
  */
 internal object AgentConversationCodec {
+    const val JOB_NOTICE_ROLE = "job_notice"
     const val IMAGE_OMITTED_TEXT = "[图片观察已在当前回合使用，未写入持久会话]"
 
     private val json = Json {
@@ -49,10 +50,11 @@ internal object AgentConversationCodec {
                 content = extractPlainText(message),
                 messageId = message.messageId,
             )
-            "user" -> {
+            "user", JOB_NOTICE_ROLE -> {
                 val parsedParts = parseUserContentParts(message)
                 AgentMessage.User(
                     parts = parsedParts,
+                    origin = if (message.role == JOB_NOTICE_ROLE) AgentUserTurnOrigin.JOB_NOTICE else AgentUserTurnOrigin.PROMPT,
                     messageId = message.messageId,
                     structuredContent = message.contentJson.isNotBlank(),
                 )
@@ -84,6 +86,7 @@ internal object AgentConversationCodec {
                 ) {
                     AgentCompactionSummaryMeta(
                         archiveId = message.compactionArchiveId,
+                        epochId = message.compactionEpochId,
                         compactedUserTurns = message.compactedUserTurns,
                         summaryThroughUserTurn = message.summaryThroughUserTurn,
                     )
@@ -114,7 +117,7 @@ internal object AgentConversationCodec {
             is AgentMessage.User -> {
                 if (!message.usesStructuredWireContent) {
                     AgentModelClient.ConversationMessage(
-                        role = "user",
+                        role = if (message.origin == AgentUserTurnOrigin.JOB_NOTICE) JOB_NOTICE_ROLE else "user",
                         content = message.plainText(),
                         messageId = message.messageId,
                     )
@@ -133,7 +136,7 @@ internal object AgentConversationCodec {
                         contentArray.put(JSONObject().put("type", "text").put("text", IMAGE_OMITTED_TEXT))
                     }
                     AgentModelClient.ConversationMessage(
-                        role = "user",
+                        role = if (message.origin == AgentUserTurnOrigin.JOB_NOTICE) JOB_NOTICE_ROLE else "user",
                         content = "",
                         contentJson = contentArray.toString(),
                         messageId = message.messageId,
@@ -159,6 +162,7 @@ internal object AgentConversationCodec {
                     compactedUserTurns = summary?.compactedUserTurns ?: 0,
                     summaryThroughUserTurn = summary?.summaryThroughUserTurn ?: 0,
                     compactionArchiveId = summary?.archiveId.orEmpty(),
+                    compactionEpochId = summary?.epochId.orEmpty(),
                     messageId = message.messageId,
                 )
             }

@@ -691,6 +691,12 @@ internal fun ScheduledTaskEditorScreen(
                         onCheckedChange = { capabilities = capabilities.copy(mcpTools = it) },
                     )
                     SwitchPreference(
+                        title = stringResource(R.string.scheduled_cap_recipe),
+                        summary = stringResource(R.string.scheduled_cap_recipe_summary),
+                        checked = capabilities.recipeTools,
+                        onCheckedChange = { capabilities = capabilities.copy(recipeTools = it) },
+                    )
+                    SwitchPreference(
                         title = stringResource(R.string.scheduled_cap_gui_title),
                         summary = stringResource(R.string.scheduled_cap_gui_summary),
                         checked = capabilities.guiTools,

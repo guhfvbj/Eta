@@ -64,10 +64,10 @@ internal object AgentRuntimePolicy {
         )
     }
 
-    private fun SharedPreferences?.allowed(key: String): Boolean {
-        if (this == null) return false
-        val default = Prefs.Keys.BOOLEAN_DEFAULTS[key] ?: false
-        return runCatching { getBoolean(key, default) }.getOrDefault(false)
+    private fun SharedPreferences?.allowed(key: String, fallback: Boolean = false): Boolean {
+        if (this == null) return fallback
+        val default = Prefs.Keys.BOOLEAN_DEFAULTS[key] ?: fallback
+        return runCatching { getBoolean(key, default) }.getOrDefault(fallback)
     }
 
     private fun stripThinkingOverrides(raw: String): String {

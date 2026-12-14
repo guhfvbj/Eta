@@ -1,6 +1,11 @@
 package io.github.mangi.eta.data.repository.backup
 
+import io.github.mangi.eta.agent.prompt.PromptCustomization
+import io.github.mangi.eta.agent.prompt.PromptCustomizationStore
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
+import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.datastore.SettingsDataStore
+import io.github.mangi.eta.data.repository.PromptCustomizationRepository
 import io.github.mangi.eta.data.db.ConversationContextCheckpointEntity
 import io.github.mangi.eta.data.db.ConversationEntity
 import io.github.mangi.eta.data.db.ConversationMessageEntity
@@ -39,10 +44,14 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import io.github.mangi.eta.data.repository.AgentMemoryException
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
+import io.github.mangi.eta.data.repository.AgentToolRecipeRepository
+import io.github.mangi.eta.data.model.ToolRecipe
+import io.github.mangi.eta.data.model.ToolRecipeStep
 import io.github.mangi.eta.data.repository.CharacterMemoryRepository
 import io.github.mangi.eta.data.repository.CharacterRepository
 import io.github.mangi.eta.data.repository.ModelRepository
 import io.github.mangi.eta.data.repository.ProviderRepository
+import org.json.JSONObject
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -53,6 +62,7 @@ class EtaBackupRepositoryTest {
     fun setUp() {
         EtaDatabase.closeForTests()
         context.deleteDatabase("eta.db")
+        Prefs.initLocal(context)
         SettingsDataStore.init(context)
         runBlocking {
             SettingsDataStore.setSelection(null, null)
@@ -60,6 +70,81 @@ class EtaBackupRepositoryTest {
         }
         ProviderRepository.init(context)
         AgentMemoryRepository.init(context)
+    }
+
+    @Test
+    fun promptProfileBackupRestoresOverridesAndHistoryAndOlderBackupsKeepLocalEdits() = runBlocking {
+        val original = PromptCustomizationRepository.read()
+        val base = SystemPromptSegment.BASE.id
+        val customization = PromptCustomization()
+            .edit(enabled = true, segmentOverrides = mapOf(base to "第一版"))
+            .edit(segmentOverrides = mapOf(base to "Second version", SystemPromptSegment.SKILLS.id to ""))
+        val local = customization.resetToDefault()
+        val output = ByteArrayOutputStream()
+        try {
+            assertTrue(PromptCustomizationStore.save(customization))
+            EtaBackupRepository.export(context, output)
+            val backup = output.toByteArray()
+            assertTrue(PromptCustomizationStore.save(local))
+            val updateBeforeRestore = PromptCustomizationStore.updates.value
+
+            EtaBackupRepository.inspect(context, ByteArrayInputStream(backup))
+            EtaBackupRepository.import(context, ByteArrayInputStream(backup))
+            assertEquals(customization, PromptCustomizationStore.load())
+            assertTrue(PromptCustomizationStore.updates.value > updateBeforeRestore)
+
+            val legacy = Json.encodeToString(EtaBackupDocument(schemaVersion = 3, exportedAt = 0))
+            EtaBackupRepository.import(context, ByteArrayInputStream(legacy.toByteArray()))
+            assertEquals(customization, PromptCustomizationStore.load())
+        } finally {
+            assertTrue(PromptCustomizationRepository.write(original))
+        }
+    }
+
+    @Test(expected = EtaBackupException::class)
+    fun inspectRejectsMalformedPromptProfile() = runBlocking {
+        val input = """{"format":"eta-backup","schemaVersion":4,"exportedAt":0,
+            "promptCustomization":{"segment_overrides":{"base":42}}}"""
+        EtaBackupRepository.inspect(context, ByteArrayInputStream(input.toByteArray()))
+        Unit
+    }
+
+    @Test
+    fun recipeBackupRestoresDisabledStateAndCompositionAndLegacyBackupLeavesRecipesInPlace() = runBlocking {
+        val repository = AgentToolRecipeRepository.get(context)
+        val original = repository.all()
+        repository.restoreBackup(emptyList())
+        try {
+            val child = ToolRecipe(
+                name = "backup_recipe_child",
+                description = "Child recipe",
+                parameters = JSONObject().put("type", "object").put("properties", JSONObject()),
+                steps = listOf(ToolRecipeStep.Literal("child")),
+                enabled = false,
+            )
+            val parent = child.copy(
+                name = "backup_recipe_parent",
+                description = "Parent recipe",
+                steps = listOf(ToolRecipeStep.Compose(child.name)),
+                enabled = true,
+            )
+            assertTrue(repository.save(child) is AgentToolRecipeRepository.SaveResult.Ok)
+            assertTrue(repository.save(parent) is AgentToolRecipeRepository.SaveResult.Ok)
+            val output = ByteArrayOutputStream()
+            EtaBackupRepository.export(context, output)
+            val exported = output.toByteArray()
+            repository.restoreBackup(emptyList())
+            EtaBackupRepository.inspect(context, ByteArrayInputStream(exported))
+            EtaBackupRepository.import(context, ByteArrayInputStream(exported))
+            assertEquals(false, repository.find(child.name)?.enabled)
+            assertEquals(listOf(child.name), repository.find(parent.name)?.composedRecipes)
+
+            val legacy = JSONObject(exported.toString(Charsets.UTF_8)).apply { remove("toolRecipes") }
+            EtaBackupRepository.import(context, ByteArrayInputStream(legacy.toString().toByteArray()))
+            assertEquals(setOf(parent.name, child.name), repository.all().map { it.name }.toSet())
+        } finally {
+            repository.restoreBackup(original)
+        }
     }
 
     @Test

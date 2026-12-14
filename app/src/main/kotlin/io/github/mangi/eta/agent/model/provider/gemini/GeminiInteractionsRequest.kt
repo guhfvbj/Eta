@@ -32,6 +32,7 @@ internal object GeminiInteractionsRequest {
         messages: List<AgentMessage>,
         tools: List<AgentToolDefinition> = emptyList(),
         purpose: ProviderRequestPurpose = ProviderRequestPurpose.CHAT,
+        outputLimit: Int? = null,
     ): JSONObject {
         val targetOrigin = ProtocolCompat.replayOrigin(EndpointKind.GEMINI_INTERACTIONS, config)
         val normalized = AgentMessageTransforms.prepareForProvider(
@@ -103,6 +104,7 @@ internal object GeminiInteractionsRequest {
             generation.put("thinking_level", effort.wireValue)
         }
         generation.put("thinking_summaries", "auto")
+        outputLimit?.let { generation.put("max_output_tokens", it.coerceIn(1, 16_384)) }
         body.put("generation_config", generation)
         return body
     }

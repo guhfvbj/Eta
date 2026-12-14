@@ -19,7 +19,16 @@ sealed interface AppRoute : NavKey {
     data object Tools : AppRoute
 
     @Serializable
+    data object ToolRecipes : AppRoute
+
+    @Serializable
+    data class ToolRecipeEdit(val name: String) : AppRoute
+
+    @Serializable
     data object WebToolsSettings : AppRoute
+
+    @Serializable
+    data object OpenVikingSettings : AppRoute
 
     @Serializable
     data object ImageGenSettings : AppRoute
@@ -89,6 +98,37 @@ sealed interface AppRoute : NavKey {
 
     @Serializable
     data object SpeechOss : AppRoute
+
+    @Serializable
+    data object PromptStudio : AppRoute
+
+    @Serializable
+    data object PromptEditor : AppRoute
+
+    @Serializable
+    data object PromptVersions : AppRoute
+
+    @Serializable
+    data object PromptPresets : AppRoute
+
+    @Serializable
+    data object PromptSnapshots : AppRoute
+
+    @Serializable
+    data class PromptSnapshotDetail(val fileName: String) : AppRoute
+
+    @Serializable
+    data class PromptPresetEditor(val name: String? = null, val builtin: Boolean = false) : AppRoute
+
+    @Serializable
+    data object PromptIntegrity : AppRoute
+
+    @Serializable
+    data object PromptEffective : AppRoute
+
+    /** segment = -1 表示工具清单，>=0 表示第 N 段 system 消息。 */
+    @Serializable
+    data class PromptEffectiveItem(val segment: Int, val fileName: String? = null) : AppRoute
 
     @Serializable
     data object DataBackup : AppRoute

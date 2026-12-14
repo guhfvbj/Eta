@@ -188,6 +188,31 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
+    fun openVikingRechecksMemoryAndRoleplayBeforeAnyExecutionOrRemoteSetup() {
+        val names = io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog.names
+        val writes = names - io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog.reads
+        for ((enabled, allowed, expected) in listOf(
+            Triple(false, true, "MEMORY_DISABLED"),
+            Triple(true, false, "OPENVIKING_ROLEPLAY_BLOCKED"),
+        )) {
+            tools(memoryEnabled = { enabled }, openVikingAllowed = allowed,
+                beforeToolExecution = { error("Denied remote tools must stop before the execution boundary") }).use { instance ->
+                names.forEach { name ->
+                    val result = instance.execute(AgentModelClient.ToolCall("denied-$name", name, "{}"))
+                    assertEquals(expected, JSONObject(result.content).getString("code"))
+                }
+            }
+        }
+        tools(memoryEnabled = { true }, memoryWritable = false, openVikingAllowed = true,
+            beforeToolExecution = { error("Read-only sessions must reject remote writes before execution") }).use { instance ->
+            writes.forEach { name ->
+                val result = instance.execute(AgentModelClient.ToolCall("readonly-$name", name, "{}"))
+                assertEquals("OPENVIKING_ROLEPLAY_BLOCKED", JSONObject(result.content).getString("code"))
+            }
+        }
+    }
+
+    @Test
     fun memoryPermissionIsRecheckedImmediatelyBeforeExecution() {
         val enabled = AtomicBoolean(true)
         val tools = tools(memoryEnabled = enabled::get)
@@ -458,6 +483,7 @@ class AgentLocalToolsPermissionTest {
         browserEnabled: () -> Boolean = { false },
         memoryEnabled: () -> Boolean = { false },
         memoryWritable: Boolean = true,
+        openVikingAllowed: Boolean = true,
         rootAvailable: () -> Boolean = { false },
         sensitiveReadEnabled: () -> Boolean = { false },
         screenObservationProvider: (
@@ -476,6 +502,7 @@ class AgentLocalToolsPermissionTest {
             browserToolsEnabled = browserEnabled,
             memoryToolsEnabled = memoryEnabled,
             memoryWritable = memoryWritable,
+            openVikingAllowed = openVikingAllowed,
             rootAvailable = rootAvailable,
             deviceSensitiveReadToolsEnabled = sensitiveReadEnabled,
             screenObservationProvider = screenObservationProvider,

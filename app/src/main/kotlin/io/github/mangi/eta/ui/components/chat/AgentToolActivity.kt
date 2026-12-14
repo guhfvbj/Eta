@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.browser.BrowserSessionSnapshot
+import io.github.mangi.eta.agent.overlay.toolActivityDisplayName
 import io.github.mangi.eta.agent.overlay.toolDisplayName
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
@@ -185,7 +186,7 @@ internal fun ToolActivityRow(
                 "$baseLabel · $terminalFirstCmd"
             }
         }
-        else -> message.argumentsSummary.ifBlank { toolDisplayName(message.toolName) }
+        else -> toolActivityDisplayName(message.toolName, message.argumentsSummary)
     }
     val subtitle = when {
         browserLine != null -> browserLine
@@ -356,6 +357,7 @@ internal fun ToolGroupRow(
         running -> FileActivityPayload.decode(latest.command)?.oneLineSummary()?.takeIf(String::isNotBlank)
             ?: (if (latest.isTerminalTool()) extractTerminalFirstCommand(latest.command) else null)
             ?: latest.argumentsSummary.takeIf(String::isNotBlank)
+                ?.let { toolActivityDisplayName(latest.toolName, it) }
         group.failedCount > 0 -> pluralStringResource(
             R.plurals.work_summary_failed,
             group.failedCount,
@@ -624,9 +626,9 @@ private fun BrowserPagePreview(
 }
 
 @Composable
-private fun ToolCommandBlock(
+internal fun ToolCommandBlock(
     command: String,
-    context: String,
+    context: String = "",
     modifier: Modifier = Modifier,
 ) {
     @Suppress("DEPRECATION")

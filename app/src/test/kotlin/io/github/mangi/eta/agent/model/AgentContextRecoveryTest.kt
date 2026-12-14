@@ -60,8 +60,8 @@ class AgentContextRecoveryTest {
     }
 
     @Test
-    fun automaticCompactionUsesOnlyActualInputUsageAndConfiguredWindow() {
-        for (input in listOf(null, 300_000, 764_999, 765_000)) {
+    fun automaticCompactionUsesObservedBaselinePlusEstimatedDeltaAtEightyPercent() {
+        for (input in listOf(null, 300_000, 719_000, 720_000)) {
             var summaries = 0
             val events = mutableListOf<AgentEvent>()
             val result = AgentModelClient.complete(
@@ -81,11 +81,11 @@ class AgentContextRecoveryTest {
                     }
                 },
             )
-            assertEquals(if (input == 765_000) 1 else 0, summaries)
+            assertEquals(if (input == 720_000) 1 else 0, summaries)
             assertEquals("完成", result.content)
             val completed = events.filterIsInstance<AgentEvent.ContextCompaction>().lastOrNull()
-            if (input == 765_000) {
-                assertEquals(765_000, completed!!.tokensBefore)
+            if (input == 720_000) {
+                assertTrue(completed!!.tokensBefore!! >= 720_000)
                 assertNull(completed.tokensAfter)
             } else {
                 assertNull(completed)
@@ -118,7 +118,8 @@ class AgentContextRecoveryTest {
         assertEquals("完成", answer.content)
         assertEquals(0, summaries)
         assertTrue(events.none { it is AgentEvent.ContextCompaction })
-        assertNull(answer.contextSnapshot)
+        assertNotNull(answer.contextSnapshot!!.lastContextTokens)
+        assertTrue(answer.contextSnapshot!!.messages.none { it.contextSummary })
 
         val manual = AgentModelClient.complete(
             disabled,
@@ -158,11 +159,17 @@ class AgentContextRecoveryTest {
     }
 
     @Test
-    fun summaryFailureDoesNotSplitOrRetryAndKeepsOriginalHistory() {
-        for (code in listOf("CONTEXT_OVERFLOW", "MODEL_TIMEOUT")) {
+    fun exhaustedAndNonRetryableSummaryFailuresKeepOriginalHistory() {
+        val expectedTimeoutDelays = listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L, 30_000L, 30_000L)
+        for ((code, retryable, retryDelays) in listOf(
+            Triple("CONTEXT_OVERFLOW", true, emptyList()),
+            Triple("MODEL_TIMEOUT", false, emptyList()),
+            Triple("MODEL_TIMEOUT", true, expectedTimeoutDelays),
+        )) {
             val messages = messages()
             val original = messages.toList()
             var requests = 0
+            val delays = mutableListOf<Long>()
             val session = AgentContextSession(
                 config,
                 messages,
@@ -170,15 +177,17 @@ class AgentContextRecoveryTest {
                 "operation",
                 provider { _, _ ->
                     requests++
-                    throw AgentModelFailure(code, true, "fixture")
+                    throw AgentModelFailure(code, retryable, "fixture")
                 },
                 AgentRunController(),
                 {},
                 { fail("失败摘要不能提交") },
+                modelRetry = AgentModelRetry { _, delay -> delays += delay },
             )
             val failure = assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }
             assertEquals(code, failure.code)
-            assertEquals(1, requests)
+            assertEquals(retryDelays.size + 1, requests)
+            assertEquals(retryDelays, delays)
             assertEquals(original, messages)
             assertNull(session.snapshot())
         }
@@ -186,7 +195,7 @@ class AgentContextRecoveryTest {
 
     @Test
     fun invalidSummaryDoesNotRetryAndKeepsOriginalHistory() {
-        for ((content, stop) in listOf("" to "stop", "半截" to "length", "长".repeat(12_001) to "stop")) {
+        for ((content, stop) in listOf("" to "stop", "半截" to "length", "长".repeat(48_001) to "stop")) {
             val messages = messages()
             val original = messages.toList()
             var requests = 0
@@ -255,7 +264,8 @@ class AgentContextRecoveryTest {
         )
         assertEquals("完成", loop.run().content)
         assertEquals(2, requests)
-        assertNull(loop.contextSnapshot())
+        assertTrue(loop.contextSnapshot()!!.lastContextTokens!! < 720_000)
+        assertTrue(loop.contextSnapshot()!!.messages.none { it.contextSummary })
     }
 
     @Test
@@ -287,9 +297,9 @@ class AgentContextRecoveryTest {
         assertEquals(0, AgentHttpClient.modelClient(ProviderRequestPurpose.CHAT).callTimeoutMillis)
     }
 
-    private fun history() = listOf(
+    private fun history(assistantChars: Int = 100_000) = listOf(
         AgentModelClient.ConversationMessage("user", "旧任务"),
-        AgentModelClient.ConversationMessage("assistant", "长".repeat(780_000)),
+        AgentModelClient.ConversationMessage("assistant", "长".repeat(assistantChars)),
     )
 
     private fun messages(): MutableList<AgentMessage> = buildList {

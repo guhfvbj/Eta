@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.provider.openai
 
+import io.github.mangi.eta.agent.prompt.AgentRequestSnapshot
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.model.AgentMessage
 import io.github.mangi.eta.agent.model.AgentToolDefinition
@@ -43,6 +44,7 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
         runController: AgentRunController,
         onEvent: (ProviderEvent) -> Unit,
     ): ProviderResponse {
+        AgentRequestSnapshot.capture(request)
         val config = request.effectiveConfig
         val httpRequest = buildHttpRequest(request)
         runController.throwIfCancelled()
@@ -81,8 +83,11 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
             purpose = request.purpose,
             sessionId = request.sessionId,
             toolResultImages = request.toolResultImages,
-        )
-            .toString()
+        ).also { payload ->
+            if (config.authMode != io.github.mangi.eta.data.model.ProviderAuthModes.OPENAI_CHATGPT) {
+                request.outputLimit?.let { payload.put("max_output_tokens", it.coerceIn(1, 16_384)) }
+            }
+        }.toString()
             .toRequestBody(JSON_MEDIA_TYPE)
         val headers = Headers.Builder()
             .add("Content-Type", "application/json; charset=utf-8")

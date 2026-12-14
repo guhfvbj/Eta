@@ -1,14 +1,22 @@
 package io.github.mangi.eta.agent.model.format
 
+import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentToolSearchCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
+import io.github.mangi.eta.agent.overlay.toolDisplayNameResource
 import androidx.annotation.StringRes
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.mcp.McpToolName
 import io.github.mangi.eta.agent.imagegen.GeneratedImageActivityPayload
 import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
+import io.github.mangi.eta.agent.tool.AgentToolNaming
 import io.github.mangi.eta.core.AppStrings
 import java.net.URI
 import java.util.Locale
+import io.github.mangi.eta.data.model.ToolRecipeConstants
 import org.json.JSONObject
 import io.github.mangi.eta.agent.model.AgentScreenObservationContract
 import io.github.mangi.eta.agent.model.catalog.AgentConversationToolCatalog
@@ -20,7 +28,7 @@ import io.github.mangi.eta.agent.terminal.files.FileActivityPayload
 import io.github.mangi.eta.agent.tool.AgentConsolidatedTools
 
 /** 工具摘要面向用户展示，不包含敏感参数；终端命令通过独立字段提供给用户核对。 */
-internal class AgentTraceFormatter {
+internal class AgentTraceFormatter(private val resolveGroupId: (String) -> String = { it }) {
     fun summarizeArguments(toolCall: AgentModelClient.ToolCall): String {
         if (AgentConsolidatedTools.find(toolCall.name) != null) {
             val resolved = runCatching {
@@ -34,6 +42,19 @@ internal class AgentTraceFormatter {
             CONSOLIDATED_FALLBACK_LABELS[toolCall.name]?.let { return it.resolve() }
         }
         return when (toolCall.name) {
+            AgentToolGroupCatalog.USE_GROUP -> runCatching { JSONObject(toolCall.argumentsJson).optString("group") }
+                .getOrNull()?.takeIf(String::isNotBlank)?.let { group ->
+                    val id = resolveGroupId(group)
+                    AgentToolNaming.groupDisplayName(id) {
+                        AppStrings.get(R.string.recipe_group_default, "默认分组")
+                    } ?: id
+                } ?: AppStrings.get(R.string.tool_tools_use_group, "加载工具组")
+            AgentToolGroupCatalog.CALL -> AgentToolGroupCatalog.target(toolCall)?.let { target ->
+                McpToolName.parse(target.name)?.displayName()
+            } ?: AppStrings.get(R.string.tool_tool_call, "调用延迟工具")
+            in AgentRecipeToolCatalog.names -> toolDisplayNameResource(toolCall.name)?.let { AppStrings.get(it, toolCall.name) }
+                ?: toolCall.name
+            AgentToolSearchCatalog.SEARCH -> AppStrings.get(R.string.tool_tools_search, "搜索工具")
             BROWSER_TOOL_NAME -> summarizeBrowserArguments(toolCall.argumentsJson)
             "web_search" -> AppStrings.get(R.string.trace_arg_web_search, "搜索网页")
             "fetch_url" -> summarizeFetchArguments(toolCall.argumentsJson)
@@ -113,12 +134,14 @@ internal class AgentTraceFormatter {
             "read_image" -> AppStrings.get(R.string.trace_arg_read_image, "查看图片")
             ImageGenToolCatalog.TOOL_NAME -> summarizeImageGenArguments(toolCall.argumentsJson)
             AgentSubagentToolCatalog.TOOL_NAME -> summarizeSubagentArguments(toolCall.argumentsJson)
-            AgentSubagentToolCatalog.LEGACY_PROFILE_TOOL_NAME -> summarizeSubagentProfileArguments(toolCall.argumentsJson)
+            AgentSubagentToolCatalog.LEGACY_PROFILE_TOOL_NAME -> summarizeLegacyDelegateArguments(toolCall.argumentsJson)
             AgentConversationToolCatalog.READ_HISTORY ->
                 AppStrings.get(R.string.trace_arg_read_history, "读取当前会话历史")
             "memory_get", "character_memory_get", "memory_write", "character_memory_write" ->
                 AgentPersonalResultFormatter.summarizeArguments(toolCall.name, toolCall.argumentsJson)
                     ?: AppStrings.get(R.string.trace_arg_memory_fallback, "记忆")
+            in AgentOpenVikingToolCatalog.names ->
+                toolDisplayNameResource(toolCall.name)?.let { AppStrings.get(it, "OpenViking") } ?: "OpenViking"
             "skills_list" -> AppStrings.get(R.string.trace_arg_skills_list, "查看技能列表")
             "skills_read" -> AppStrings.get(R.string.trace_arg_skills_read, "读取技能")
             "skills_read_resource" -> AppStrings.get(R.string.trace_arg_skills_read_resource, "读取技能资源")
@@ -126,7 +149,10 @@ internal class AgentTraceFormatter {
             "skills_inspect_github" -> AppStrings.get(R.string.trace_arg_skills_inspect_github, "查看技能详情")
             "skills_install_from_github" -> AppStrings.get(R.string.trace_arg_skills_install_from_github, "安装技能")
             else -> {
-                val label = DEVICE_ACTION_LABELS[toolCall.name]?.resolve()
+                val label = McpToolName.parse(toolCall.name)?.displayName()
+                    ?: toolCall.name.takeIf { it.startsWith(ToolRecipeConstants.TOOL_PREFIX) }
+                    ?.removePrefix(ToolRecipeConstants.TOOL_PREFIX)
+                    ?: DEVICE_ACTION_LABELS[toolCall.name]?.resolve()
                     ?: AgentPhoneToolCatalog.entries.firstOrNull { it.name == toolCall.name }?.title
                     ?: io.github.mangi.eta.agent.context.PersonalSearchTools.searches.firstOrNull { it.name == toolCall.name }?.title
                     ?: when (toolCall.name) {
@@ -432,7 +458,7 @@ internal class AgentTraceFormatter {
                 }
             }
             AgentSubagentToolCatalog.TOOL_NAME -> json?.let(::summarizeSubagentResult) ?: done
-            AgentSubagentToolCatalog.LEGACY_PROFILE_TOOL_NAME -> json?.let(::summarizeSubagentProfileResult) ?: done
+            AgentSubagentToolCatalog.LEGACY_PROFILE_TOOL_NAME -> json?.let(::summarizeLegacyDelegateResult) ?: done
             AgentConversationToolCatalog.READ_HISTORY ->
                 AppStrings.get(R.string.trace_res_history_read, "已读取历史分页")
             "observe_screen" -> if (result.images.isNotEmpty()) {
@@ -553,7 +579,7 @@ internal class AgentTraceFormatter {
         }
     }
 
-    private fun summarizeSubagentProfileArguments(argumentsJson: String): String = runCatching {
+    private fun summarizeLegacyDelegateArguments(argumentsJson: String): String = runCatching {
         val args = JSONObject(argumentsJson)
         val action = args.optString("action").trim().lowercase()
         val name = sanitizeSummaryValue(args.optString("name"), 32)
@@ -566,7 +592,7 @@ internal class AgentTraceFormatter {
         if (name.isNotBlank() && action != "list") "$label · $name" else label
     }.getOrDefault(AppStrings.get(R.string.trace_arg_subagent_manage, "管理 Subagent"))
 
-    private fun summarizeSubagentProfileResult(json: JSONObject): String =
+    private fun summarizeLegacyDelegateResult(json: JSONObject): String =
         when (json.optString("action")) {
             "save" -> listOfNotNull(
                 AppStrings.get(R.string.trace_res_saved, "已保存"),

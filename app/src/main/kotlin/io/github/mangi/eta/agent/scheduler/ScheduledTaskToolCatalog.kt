@@ -153,6 +153,12 @@ internal object ScheduledTaskToolCatalog {
                     .put("description", "是否允许后台操作第三方应用界面（GUI），默认 false 以确保锁屏时静默安全执行。"),
             )
             .put(
+                "allow_recipes",
+                JSONObject()
+                    .put("type", "boolean")
+                    .put("description", "是否允许使用自建工具（默认 true）。仍须启用全局自建工具设置，并遵守任务权限。"),
+            )
+            .put(
                 "timeout_seconds",
                 JSONObject()
                     .put("type", "integer")

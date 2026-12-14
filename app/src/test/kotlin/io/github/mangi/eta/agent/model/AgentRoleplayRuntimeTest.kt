@@ -170,7 +170,9 @@ class AgentRoleplayRuntimeTest {
         val toolCallIndex = first.indexOfFirst { it is AgentMessage.Assistant && it.toolCalls.isNotEmpty() }
         assertTrue(first[toolCallIndex + 1] is AgentMessage.ToolResult)
         source += AgentMessage.userText("我们去钟楼")
-        assertTrue(context.projectMessages(source).toString().contains("塔顶住着信使"))
+        val prefix = context.projectMessages(source, prefixEnd = 4)
+        assertTrue(prefix.toString().contains("塔顶住着信使"))
+        assertEquals(context.projectMessages(source).take(4), prefix)
     }
 
     @Test

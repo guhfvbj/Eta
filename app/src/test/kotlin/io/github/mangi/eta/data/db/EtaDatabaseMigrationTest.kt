@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class EtaDatabaseMigrationTest {
     @Test
-    fun migration6To23PreservesDataAndMovesCompleteConversationContext() {
+    fun migration6To37PreservesDataAndMovesCompleteConversationContext() {
         val context = RuntimeEnvironment.getApplication() as Context
         val databaseName = "migration-${UUID.randomUUID()}.db"
         createVersion6Database(context, databaseName)
@@ -40,36 +40,14 @@ class EtaDatabaseMigrationTest {
 
         val database = Room.databaseBuilder(context, EtaDatabase::class.java, databaseName)
             .addMigrations(
-                EtaDatabase.MIGRATION_6_7,
-                EtaDatabase.MIGRATION_7_8,
-                EtaDatabase.MIGRATION_8_9,
-                EtaDatabase.MIGRATION_9_10,
-                EtaDatabase.MIGRATION_10_11,
-                EtaDatabase.MIGRATION_11_12,
-                EtaDatabase.MIGRATION_12_13,
-                EtaDatabase.MIGRATION_13_14,
-                EtaDatabase.MIGRATION_14_15,
-                EtaDatabase.MIGRATION_15_16,
-                migration16To17WithMcpData,
-                EtaDatabase.MIGRATION_17_18,
-                EtaDatabase.MIGRATION_18_19,
-                EtaDatabase.MIGRATION_19_20,
-                EtaDatabase.MIGRATION_20_21,
-                EtaDatabase.MIGRATION_21_22,
-                EtaDatabase.MIGRATION_22_23,
-                EtaDatabase.MIGRATION_23_24,
-                EtaDatabase.MIGRATION_24_25,
-                EtaDatabase.MIGRATION_25_26,
-                EtaDatabase.MIGRATION_26_27,
-                EtaDatabase.MIGRATION_27_28,
-                EtaDatabase.MIGRATION_28_29,
-                EtaDatabase.MIGRATION_29_30,
+                *migrationsTo30(migration16To17WithMcpData),
                 EtaDatabase.MIGRATION_30_31,
                 EtaDatabase.MIGRATION_31_32,
                 EtaDatabase.MIGRATION_32_33,
                 EtaDatabase.MIGRATION_33_34,
                 EtaDatabase.MIGRATION_34_35,
                 EtaDatabase.MIGRATION_35_36,
+                EtaDatabase.MIGRATION_36_37,
             )
             .build()
         try {
@@ -124,6 +102,19 @@ class EtaDatabaseMigrationTest {
             )
             assertEquals("[\"${"x".repeat(140_000)}\"]", oversizedCheckpoint?.historyJson)
             assertEquals(oversizedCheckpoint?.historyJson, oversizedCheckpoint?.journalJson)
+            assertEquals("", retainedCheckpoint?.runtimeStateJson)
+            runBlocking(Dispatchers.IO) {
+                val dao = database.conversationDao()
+                val runtimeState = "{\"state\":\"${"x".repeat(140_000)}\"}"
+                dao.updateRuntimeState("conv-1", runtimeState)
+                dao.updateContextCheckpoint("conv-1", null, "[]")
+                assertEquals(runtimeState, dao.contextCheckpoint("conv-1")?.runtimeStateJson)
+                assertEquals(retainedCheckpoint?.historyJson, dao.contextCheckpoint("conv-1")?.historyJson)
+                assertEquals(null, dao.conversationMetadataRow("deleted"))
+                dao.updateRuntimeState("deleted", runtimeState)
+                assertEquals(null, dao.contextCheckpoint("deleted"))
+                assertEquals(emptyList<String>(), database.openVikingDao().connectionIds())
+            }
             assertEquals("[]", clearedLegacyHistory)
             assertEquals("[]", conversations.first { it.id == "conv-1" }.appliedRuntimeRunIdsJson)
             assertEquals("", conversations.first { it.id == "conv-1" }.roleplayJson)
@@ -268,6 +259,161 @@ class EtaDatabaseMigrationTest {
             context.deleteDatabase(databaseName)
         }
     }
+
+    @Test
+    fun official30To37ValidatesWithoutReplacingUserTables() = verifyUpgrade(30)
+
+    @Test
+    fun oldFork31To37RepairsSkippedSourcesAndKeepsRemoteMemory() = verifyUpgrade(31)
+
+    @Test
+    fun oldFork32To37RebuildsOnlyLegacySchemaAndPreservesAllOrdinaryRows() = verifyUpgrade(32)
+
+    private fun verifyUpgrade(start: Int) {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val name = "upgrade-$start-${UUID.randomUUID()}.db"
+        createVersion6Database(context, name)
+        val configuration = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(name)
+            .callback(object : SupportSQLiteOpenHelper.Callback(start) {
+                override fun onCreate(db: SupportSQLiteDatabase) = error("Missing v6 fixture")
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    migrationsTo30().forEach { it.migrate(db) }
+                    db.execSQL("UPDATE provider_models SET id = 'builtin-deepseek-flash', context_window = 1048576 WHERE is_built_in = 1")
+                    db.execSQL("UPDATE provider_models SET context_window = 1000000 WHERE is_built_in = 0")
+                    db.execSQL("UPDATE conversations SET is_pinned = 1, revisions_json = 'revisions' WHERE id = 'conv-1'")
+                    db.execSQL("UPDATE conversation_messages SET step_count = 5, cache_write_tokens = 42 WHERE id = 'message-1'")
+                    if (start == 30) {
+                        // An unrelated trigger would be lost on a needless rebuild.
+                        db.execSQL("CREATE TRIGGER official_probe AFTER UPDATE ON conversations BEGIN SELECT 1; END")
+                    } else {
+                        OpenVikingSchema.create(db)
+                        db.execSQL("ALTER TABLE conversation_context_checkpoints ADD COLUMN runtime_state_json TEXT NOT NULL DEFAULT ''")
+                        db.execSQL("UPDATE conversation_context_checkpoints SET runtime_state_json = '@eta:chunks:v1:1:6' WHERE conversation_id = 'conv-1'")
+                        db.execSQL("INSERT INTO agent_text_chunks VALUES ('conversation_context_checkpoints','conv-1','runtime',0,'frozen')")
+                        db.execSQL("INSERT INTO openviking_sessions VALUES ('s','c','conv-1',2,'remote',1,3,2,1,0,4,5)")
+                        db.execSQL("INSERT INTO openviking_outbox VALUES ('o','s','c','source',1,2,'turn',X'ABCD',2,2,0,'PENDING',NULL,3,4)")
+                        db.execSQL("INSERT INTO openviking_operations VALUES ('op','c','s','commit','SENDING',X'0012',2,1,0,NULL,NULL,4)")
+                        db.execSQL("INSERT INTO openviking_cache VALUES ('c','key','value',X'AB',99)")
+                        db.execSQL("INSERT INTO openviking_injections VALUES ('c','conv-1','m',2,'hit',X'CD',1,2,3)")
+                        db.execSQL("INSERT INTO openviking_sync_state VALUES ('c',NULL,0,NULL,NULL,8,1)")
+                    }
+                    if (start == 32) addLegacyColumnsAndRows(db)
+                }
+            }).build()
+        FrameworkSQLiteOpenHelperFactory().create(configuration).use { it.writableDatabase }
+        val database = Room.databaseBuilder(context, EtaDatabase::class.java, name)
+            .addMigrations(
+                EtaDatabase.MIGRATION_30_31, EtaDatabase.MIGRATION_31_32,
+                EtaDatabase.MIGRATION_32_33, EtaDatabase.MIGRATION_33_34,
+                EtaDatabase.MIGRATION_34_35, EtaDatabase.MIGRATION_35_36, EtaDatabase.MIGRATION_36_37,
+            ).build()
+        try {
+            // Opening via Room invokes generated schema validation, including defaults, FKs and indices.
+            val db = database.openHelper.writableDatabase
+            assertEquals(37, db.version)
+            fun scalar(sql: String) = db.query(sql).use { check(it.moveToFirst()); it.getString(0) }
+            fun columns(table: String) = db.query("PRAGMA table_info($table)").use { cursor ->
+                buildSet { while (cursor.moveToNext()) add(cursor.getString(1)) }
+            }
+            assertEquals("131072", scalar("SELECT context_window FROM provider_models WHERE is_built_in=1"))
+            assertEquals("1000000", scalar("SELECT context_window FROM provider_models WHERE is_built_in=0"))
+            assertEquals("0", scalar("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('proactive_goals','proactive_runs') OR name LIKE 'eta37_%'"))
+            assertEquals("6", scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'openviking_%'"))
+            assertEquals(false, "kind" in columns("conversations"))
+            for (table in listOf("conversation_messages", "runtime_results")) {
+                assertEquals(emptySet<String>(), columns(table).intersect(setOf("origin", "origin_label", "proactive_meta_json")))
+            }
+            assertEquals("0", scalar("SELECT COUNT(*) FROM agent_text_chunks WHERE content='obsolete'"))
+            assertEquals("0", scalar("SELECT COUNT(*) FROM conversation_context_checkpoints WHERE conversation_id IN ('personal-assistant','legacy')"))
+            assertEquals("5", scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN " +
+                "('conversations_text_cleanup','conversation_messages_text_cleanup','conversation_context_checkpoints_text_cleanup'," +
+                "'runtime_results_text_cleanup','conversations_subagent_cleanup')"))
+            if (start == 30) assertEquals("official_probe", scalar("SELECT name FROM sqlite_master WHERE name='official_probe'"))
+            if (start > 30) {
+                assertEquals("ABCD", scalar("SELECT hex(payload_cipher) FROM openviking_outbox"))
+                assertEquals("0012", scalar("SELECT hex(request_cipher) FROM openviking_operations"))
+                assertEquals("AB", scalar("SELECT hex(payload_cipher) FROM openviking_cache"))
+                assertEquals("CD", scalar("SELECT hex(payload_cipher) FROM openviking_injections"))
+                assertEquals("8", scalar("SELECT last_success_at FROM openviking_sync_state"))
+            }
+            EtaDatabase.MIGRATION_36_37.migrate(db) // the repair must be safe to repeat
+            db.query("PRAGMA foreign_key_check").use { assertEquals(false, it.moveToFirst()) }
+            runBlocking(Dispatchers.IO) {
+                val dao = database.conversationDao()
+                val rows = dao.conversations()
+                assertEquals(setOf("conv-1", "conv-enabled", "conv-custom-empty", "conv-oversized"), rows.map { it.id }.toSet())
+                val kept = rows.single { it.id == "conv-1" }
+                assertEquals(true, kept.isPinned)
+                assertEquals("revisions", kept.revisionsJson)
+                assertEquals(null, kept.projectId)
+                assertEquals(null, dao.state())
+                val message = dao.messages().single()
+                assertEquals("旧消息", message.content)
+                assertEquals("[]", message.sourcesJson)
+                assertEquals(5, message.stepCount)
+                assertEquals(42, message.cacheWriteTokens)
+                assertEquals("保留的结果", database.runtimeRunDao().runtimeResults().single().content)
+                assertEquals("[\"${"x".repeat(140_000)}\"]", dao.contextCheckpoint("conv-oversized")?.historyJson)
+                assertEquals(if (start == 30) "" else "frozen", dao.contextCheckpoint("conv-1")?.runtimeStateJson)
+                assertEquals(if (start == 30) null else "remote", database.openVikingDao().session("s")?.remoteSessionId)
+            }
+        } finally {
+            database.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    private fun addLegacyColumnsAndRows(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE conversations ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'")
+        for (table in listOf("conversation_messages", "runtime_results")) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN origin TEXT NOT NULL DEFAULT 'human'")
+            db.execSQL("ALTER TABLE $table ADD COLUMN proactive_meta_json TEXT")
+        }
+        db.execSQL("ALTER TABLE conversation_messages ADD COLUMN origin_label TEXT")
+        db.execSQL("CREATE TABLE proactive_goals (id TEXT NOT NULL PRIMARY KEY)")
+        db.execSQL("CREATE TABLE proactive_runs (id TEXT NOT NULL PRIMARY KEY)")
+        for (id in listOf("legacy", "personal-assistant")) {
+            val kind = if (id == "legacy") "personal_assistant" else "chat"
+            db.execSQL("INSERT INTO conversations (id,title,thinking_enabled,history_json,applied_runtime_run_ids_json,created_at,updated_at,kind) " +
+                "VALUES ('$id','obsolete',0,'[]','[]',1,1,'$kind')")
+            db.execSQL("INSERT INTO conversation_messages (id,conversation_id,sort_index,type,content,images_json,image_count,tools_json) " +
+                "VALUES ('m-$id','$id',0,'user','obsolete','[]',0,'[]')")
+            db.execSQL("INSERT INTO conversation_context_checkpoints (conversation_id,history_json) VALUES ('$id','[]')")
+            db.execSQL("INSERT INTO agent_text_chunks VALUES ('conversations','$id','runs',0,'obsolete')")
+            db.execSQL("INSERT INTO agent_text_chunks VALUES ('conversation_messages','m-$id','content',0,'obsolete')")
+            db.execSQL("INSERT INTO agent_text_chunks VALUES ('conversation_context_checkpoints','$id','runtime',0,'obsolete')")
+        }
+        db.execSQL("INSERT INTO conversation_state VALUES ('main','legacy')")
+    }
+
+    private fun migrationsTo30(migration16To17WithMcpData: Migration = EtaDatabase.MIGRATION_16_17) = arrayOf(
+        EtaDatabase.MIGRATION_6_7,
+        EtaDatabase.MIGRATION_7_8,
+        EtaDatabase.MIGRATION_8_9,
+        EtaDatabase.MIGRATION_9_10,
+        EtaDatabase.MIGRATION_10_11,
+        EtaDatabase.MIGRATION_11_12,
+        EtaDatabase.MIGRATION_12_13,
+        EtaDatabase.MIGRATION_13_14,
+        EtaDatabase.MIGRATION_14_15,
+        EtaDatabase.MIGRATION_15_16,
+        migration16To17WithMcpData,
+        EtaDatabase.MIGRATION_17_18,
+        EtaDatabase.MIGRATION_18_19,
+        EtaDatabase.MIGRATION_19_20,
+        EtaDatabase.MIGRATION_20_21,
+        EtaDatabase.MIGRATION_21_22,
+        EtaDatabase.MIGRATION_22_23,
+        EtaDatabase.MIGRATION_23_24,
+        EtaDatabase.MIGRATION_24_25,
+        EtaDatabase.MIGRATION_25_26,
+        EtaDatabase.MIGRATION_26_27,
+        EtaDatabase.MIGRATION_27_28,
+        EtaDatabase.MIGRATION_28_29,
+        EtaDatabase.MIGRATION_29_30,
+    )
 
     private fun createVersion6Database(
         context: Context,

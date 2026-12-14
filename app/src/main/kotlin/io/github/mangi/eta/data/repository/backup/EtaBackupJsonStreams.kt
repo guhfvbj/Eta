@@ -8,6 +8,7 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.AppStrings
 import io.github.mangi.eta.data.db.ConversationContextCheckpointEntity
+import io.github.mangi.eta.data.model.ToolRecipeConstants
 import io.github.mangi.eta.data.db.ConversationEntity
 import io.github.mangi.eta.data.db.ConversationMessageEntity
 import java.io.File
@@ -37,7 +38,8 @@ internal object EtaBackupJsonStreams {
     const val CONVERSATIONS = "conversations"
     const val MESSAGES = "messages"
     const val CHECKPOINTS = "contextCheckpoints"
-    private val recordFields = setOf(CONVERSATIONS, MESSAGES, CHECKPOINTS)
+    const val RECIPES = "toolRecipes"
+    private val recordFields = setOf(CONVERSATIONS, MESSAGES, CHECKPOINTS, RECIPES)
     private val knownFields = EtaBackupDocument.serializer().descriptor.let { descriptor ->
         (0 until descriptor.elementsCount).mapTo(mutableSetOf(), descriptor::getElementName)
     }
@@ -111,6 +113,7 @@ internal object EtaBackupJsonStreams {
                         }
                         onPhase(if (name in knownFields) "read_$name" else "read_unknown")
                         when {
+                            name == RECIPES && reader.peek() == JsonToken.NULL -> reader.nextNull()
                             name in recordFields -> {
                                 if (reader.peek() != JsonToken.BEGIN_ARRAY) {
                                     throw EtaBackupException(
@@ -160,6 +163,17 @@ internal object EtaBackupJsonStreams {
         suspend fun conversations(action: suspend (ConversationEntity) -> Unit) = records(CONVERSATIONS, action)
         suspend fun messages(action: suspend (ConversationMessageEntity) -> Unit) = records(MESSAGES, action)
         suspend fun checkpoints(action: suspend (ConversationContextCheckpointEntity) -> Unit) = records(CHECKPOINTS, action)
+
+        /** Missing/null leaves local recipes alone. An explicit empty list clears them. */
+        suspend fun recipeEntries(): List<String>? {
+            if (!File(directory, "$RECIPES.json").exists()) return null
+            val entries = mutableListOf<String>()
+            records<String>(RECIPES) { entry ->
+                require(entries.size < ToolRecipeConstants.MAX_STORED_RECIPES)
+                entries.add(entry)
+            }
+            return entries
+        }
 
         private suspend inline fun <reified T> records(field: String, noinline action: suspend (T) -> Unit) {
             val file = File(directory, "$field.json")
