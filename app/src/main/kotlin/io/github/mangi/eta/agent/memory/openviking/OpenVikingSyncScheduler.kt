@@ -17,6 +17,7 @@ import io.github.mangi.eta.data.repository.OpenVikingCredentialState
 import io.github.mangi.eta.data.repository.OpenVikingSecretStore
 import io.github.mangi.eta.data.repository.OpenVikingSettingsRepository
 import java.util.concurrent.CopyOnWriteArraySet
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,7 +53,15 @@ internal object OpenVikingSyncScheduler {
 
     fun request(context: Context, force: Boolean = false) {
         val app = context.applicationContext
-        scope.launch { runCatching { refresh(app, force) }.onFailure(::warn) }
+        scope.launch {
+            try {
+                refresh(app, force)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                warn(failure)
+            }
+        }
     }
     suspend fun refresh(context: Context, force: Boolean = false) = lock.withLock {
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return@withLock
@@ -99,27 +108,22 @@ internal object OpenVikingSyncScheduler {
         val state = dao.syncState(connection)
         if (state?.pausedReason != null) return null
         val ops = dao.activeOperations(connection)
-        val candidates = ops.filter { it.state == "POLLING" }.map { maxOf(now + 1_000, it.nextAttemptAt) }.toMutableList()
-        // After process death a SENDING operation may be the only remaining work. Wake after
-        // its lease expires so recoverSending quarantines it instead of silently abandoning it.
-        if (ops.any { it.state == "SENDING" }) candidates += maxOf(now + 1_000, (state?.leaseUntil ?: 0) + 1_000)
-        if (ops.any { it.state == "UNCERTAIN" && it.kind == "CREATE" }) candidates += now + 1_000
-        if (ops.any { it.state == "UNCERTAIN" && it.kind != "CREATE" }) return candidates.minOrNull()
-        val retry = ops.filter { it.state == "RETRY" }
-        if (retry.isNotEmpty()) return (candidates + retry.map { maxOf(now + 1_000, it.nextAttemptAt) }).minOrNull()
         val availableAt = maxOf(now + 1_000, (state?.leaseUntil ?: 0) + 1_000)
+        val candidates = ops.filter { it.state == "POLLING" }.map { maxOf(availableAt, it.nextAttemptAt) }.toMutableList()
+        // Interrupted and legacy writes may be the only work left. Recover them under the next lease.
+        if (ops.any { it.state == "SENDING" || it.state == "UNCERTAIN" }) candidates += availableAt
+        // The coordinator processes retries in creation order and stops at the first one still backing off.
+        ops.firstOrNull { it.state == "RETRY" }?.let {
+            candidates += maxOf(availableAt, it.nextAttemptAt)
+            return candidates.minOrNull()
+        }
         val extracting = ops.filter { it.state == "POLLING" }.mapTo(mutableSetOf()) { it.sessionId }
-        for (session in dao.sessions(connection)) {
-            if (dao.pending(session.id).isNotEmpty()) candidates += availableAt
-            if (session.id in extracting || session.ackedSeq <= session.archivedSeq) continue
-            val priority = force || dao.cache(connection, "closed_epoch", "${session.localScopeKey}:${session.contextEpoch}") != null ||
-                dao.explicitPending(session.id, session.archivedSeq) > 0
-            val due = priority ||
-                dao.pendingTokens(session.id, session.archivedSeq) >= s.commitTokenThreshold ||
-                dao.pendingTurns(session.id, session.archivedSeq) >= s.commitTurnThreshold
-            val interval = session.lastCommitAt + s.minCommitIntervalSeconds * 1000L
-            candidates += if (priority) availableAt else maxOf(availableAt, interval,
-                if (due) now else session.lastAppendAt + s.idleCommitMinutes * 60_000L)
+        if (dao.hasPending(connection)) return availableAt
+        for (session in dao.uncommittedSessions(connection)) {
+            if (session.id in extracting) continue
+            val closed = dao.cache(connection, "closed_epoch", "${session.localScopeKey}:${session.contextEpoch}") != null
+            val plan = dao.commitStats(session.id, session.archivedSeq).commitPlan(session, s, now, force, closed) ?: continue
+            candidates += maxOf(availableAt, plan.dueAt)
         }
         return candidates.minOrNull()
     }

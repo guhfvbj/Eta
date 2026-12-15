@@ -9,8 +9,7 @@ internal object OpenVikingBackupPolicy {
         "openviking_settings_v1", "secretRevision", "openviking_sessions", "openviking_outbox", "openviking_operations",
         "openviking_injections", "openviking_cache", "openviking_sync_state")
 
-    /** Must run INSIDE the restore transaction. A cancelled HTTP write may still be finishing:
-     * refuse restore while its lease is live, rather than losing uncertain-delivery evidence. */
+    /** Run inside the restore transaction. A cancelled write may still hold the sync lease. */
     suspend fun clearForRestore(db: EtaDatabase) {
         val dao = db.openVikingDao()
         val connections = dao.connectionIds()

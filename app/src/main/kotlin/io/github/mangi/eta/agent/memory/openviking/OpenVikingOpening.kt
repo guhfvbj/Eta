@@ -13,7 +13,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-internal fun estimateOpenVikingTokens(text: String): Int {
+internal fun estimateOpenVikingTokens(text: String): Int = (tokenUnits(text) + 3) / 4
+
+private fun tokenUnits(text: String): Int {
     var units = 0
     var index = 0
     while (index < text.length) {
@@ -21,7 +23,7 @@ internal fun estimateOpenVikingTokens(text: String): Int {
         units += if (point >= 0x3000) 6 else 1
         index += Character.charCount(point)
     }
-    return (units + 3) / 4
+    return units
 }
 
 internal fun openVikingDeadline(timeoutMs: Int) = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
@@ -160,7 +162,7 @@ internal object OpenVikingOpening {
         val listings = dirs.associateWith { uri ->
             fetch(Listing(uri, emptyList())) { api ->
                 val page = api.listPage(uri, recursive = true, output = "agent", absLimit = 512, nodeLimit = 512)
-                Listing(uri, entries(page.entries, uri, credential), page.hasMore)
+                Listing(uri, entries(page.items(), uri, credential), page.hasMore)
             }
         }
         val skills = if (includeSkills) fetch(emptyList<Listing>()) { skillGroups(it.skills(200), credential) } else null
@@ -179,10 +181,13 @@ internal object OpenVikingOpening {
         return trimLines(text, file.budget, "[${file.kind}.md shortened]")
     }
 
-    private fun entries(raw: JsonElement, root: String, credential: String): List<Entry> =
-        raw.array().mapNotNull { value ->
+    private fun entries(raw: JsonArray, root: String, credential: String): List<Entry> =
+        raw.mapNotNull { value ->
             val entry = value as? JsonObject ?: return@mapNotNull null
-            if (entry["isDir"]?.toString() != "false" || entry["access"].string() == "denied") return@mapNotNull null
+            val flags = listOfNotNull(entry["isDir"], entry["is_dir"], entry["is_directory"])
+            val type = entry["type"].string()
+            if (entry["access"].string() == "denied" || type == "directory" || type == "dir" ||
+                flags.any { it.toString() != "false" } || (flags.isEmpty() && type != "file")) return@mapNotNull null
             val name = entry["rel_path"].string().ifBlank { entry["name"].string() }
             if (!name.endsWith(".md") || !validUri("$root/$name") || (credential.isNotEmpty() && name.contains(credential))) return@mapNotNull null
             Entry(name, inline(entry["abstract"].string(), credential))
@@ -259,15 +264,21 @@ internal object OpenVikingOpening {
         if (estimateOpenVikingTokens(text) <= budget) return text
         val lines = text.lines()
         if (lines.size > 12) {
+            val end = lines.indexOfLast { it.isNotEmpty() } + 1
             for (count in 8 downTo 1) {
                 val head = lines.take(count).joinToString("\n") + "\n... [profile middle elided] ...\n"
-                var result = ""
-                for (line in lines.drop(count + 1).asReversed()) {
-                    val candidate = if (result.isEmpty()) line else "$line\n$result"
-                    if (estimateOpenVikingTokens(head + candidate) > budget) break
-                    result = candidate
+                // Keep fractional token costs until the end. Rebuilding the entire suffix per line was quadratic.
+                var remaining = budget * 4 - tokenUnits(head)
+                var start = end
+                while (start > count + 1) {
+                    remaining -= tokenUnits(lines[start - 1]) + if (start == end) 0 else 1
+                    if (remaining < 0) break
+                    start--
                 }
-                if (result.isNotBlank()) return head + result
+                if (start < end) {
+                    val suffix = lines.subList(start, end).joinToString("\n")
+                    if (suffix.isNotBlank()) return head + suffix
+                }
             }
         }
         return trimLines(text, budget, "... [profile truncated]")

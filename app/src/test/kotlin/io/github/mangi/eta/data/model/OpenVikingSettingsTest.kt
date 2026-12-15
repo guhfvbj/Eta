@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OpenVikingSettingsTest {
+    @Test fun hashKeysRemainCompatibleWithPublishedConnectionAndScopeIds() {
+        val settings = OpenVikingSettings(baseUrl = "https://example.invalid", secretRevision = "fixture-revision")
+        assertEquals("48517e98b18396ea624d9fcb5540c6c1020d777d55b29028822fa709655d239c", settings.connectionId())
+        assertEquals("21037cdd925a2f9c2882f5050b077f0bb735dc621a5e4d9b7242cad2fe392c6a",
+            openVikingHash("https://例子.测试/用户-😀"))
+    }
+
     @Test fun defaultsMatchConfirmedProductDecisions() {
         val s = OpenVikingSettings()
         assertFalse(s.enabled)

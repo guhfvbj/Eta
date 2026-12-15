@@ -77,6 +77,30 @@ class OpenVikingRecallServiceTest {
         assertEquals(1, Regex("</remote_memory>").findAll(projected).count())
     }
 
+    @Test fun automaticAndExplicitQueriesRedactBeforeTruncationWithoutDroppingExplicitKeywords() {
+        val raw = "Kotlin <relevant-memories>private</relevant-memories>\n" +
+            "Cookie: id=private; session=other\nhttps://user:private@example.invalid/\n" +
+            "Bearer private-value\nsk-123456789012345\ncurrent-credential"
+        val query = OpenVikingRecallService.queryForRecall(raw, "current-credential")
+        assertTrue(query.startsWith("Kotlin"))
+        assertEquals(query, OpenVikingRecallService.cleanQuery(raw, "current-credential"))
+        for (secret in listOf("private", "other", "sk-123456789012345", "current-credential")) {
+            assertFalse(query.contains(secret))
+        }
+        assertEquals("", OpenVikingRecallService.queryForRecall("-----BEGIN PRIVATE KEY-----\npartial"))
+        assertEquals("猫", OpenVikingRecallService.cleanQuery("猫", ""))
+        assertEquals("", OpenVikingRecallService.queryForRecall("猫"))
+        val boundary = OpenVikingRecallService.cleanQuery("x".repeat(7993) + " sk-1234567890", "")
+        assertFalse(boundary.contains("sk-"))
+        assertEquals(8000, boundary.length)
+    }
+
+    @Test fun oversizedDigestFallsBackToRenderedContentWithinTheSameBudget() {
+        val response = ContextSearchResponse(digest = "中".repeat(300), rendered = "compact result")
+        assertTrue(OpenVikingRecallService.format(response, "", false, 100).text.endsWith("compact result"))
+        assertEquals("", OpenVikingRecallService.format(response, "", false, 1).text)
+    }
+
     @Test fun flagsAndEveryRecallTuningFieldAreApplied() {
         val tuned = settings.copy(queryExpansion = OpenVikingQueryExpansion.OFF, rewrite = OpenVikingRewriteMode.ON,
             peerScope = OpenVikingPeerScope.ALL, purpose = OpenVikingPurpose.CODING, recallMaxTokens = 1234, dedupTurns = 9, scoreThreshold = 0.7)

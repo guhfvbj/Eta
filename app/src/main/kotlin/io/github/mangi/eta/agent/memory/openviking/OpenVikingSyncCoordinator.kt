@@ -1,7 +1,9 @@
 package io.github.mangi.eta.agent.memory.openviking
 
 import androidx.room.withTransaction
+import io.github.mangi.eta.data.db.OpenVikingCommitStats
 import io.github.mangi.eta.data.db.OpenVikingOperationEntity
+import io.github.mangi.eta.data.db.OpenVikingSessionEntity
 import io.github.mangi.eta.data.model.OpenVikingSettings
 import io.github.mangi.eta.data.repository.OpenVikingSecretsUnavailable
 import java.util.UUID
@@ -15,7 +17,26 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal enum class OpenVikingSyncOutcome { IDLE, SYNCED, BUSY, WAITING, UNCERTAIN, PAUSED }
+internal enum class OpenVikingSyncOutcome { IDLE, SYNCED, BUSY, WAITING, PAUSED }
+
+internal data class OpenVikingCommitPlan(val dueAt: Long, val keepTail: Boolean)
+
+/** Background wakeups and foreground passes must agree on when the same acknowledged turns are due. */
+internal fun OpenVikingCommitStats.commitPlan(
+    session: OpenVikingSessionEntity, settings: OpenVikingSettings, now: Long, force: Boolean, closed: Boolean,
+): OpenVikingCommitPlan? {
+    if (turns == 0) return null
+    val priorityCommit = force || closed || priority > 0
+    val threshold = tokens >= settings.commitTokenThreshold || turns >= settings.commitTurnThreshold
+    val idleAt = session.lastAppendAt + settings.idleCommitMinutes * 60_000L
+    val agedAt = if (oldest > 0) oldest + 24 * 60 * 60_000L else Long.MAX_VALUE
+    val flushAt = minOf(idleAt, agedAt)
+    val intervalAt = if (session.lastCommitAt == 0L) 0L else session.lastCommitAt + settings.minCommitIntervalSeconds * 1_000L
+    val dueAt = if (priorityCommit) now else maxOf(intervalAt, if (threshold) now else flushAt)
+    // A new append or manual sync can retry a skipped commit before the cooldown ends.
+    val cooldown = if (force || session.lastAppendAt > session.lastCommitAt) 0L else retryAt
+    return OpenVikingCommitPlan(maxOf(dueAt, cooldown), !priorityCommit && threshold && now < flushAt)
+}
 
 /** All callers, including background jobs, share one ordered queue per connection. */
 internal class OpenVikingSyncCoordinator(
@@ -47,7 +68,7 @@ internal class OpenVikingSyncCoordinator(
             }
         }
 
-    /** Explicit sync can unpause authentication errors, but never resolves ambiguous delivery. */
+    /** Explicit sync can resume a paused connection after checking its configuration. */
     suspend fun resumeAfterConfigurationCheck(connection: String) = withContext(Dispatchers.IO) {
         outbox.database.withTransaction {
             outbox.dao.syncState(connection)?.let { outbox.dao.updateSyncState(it.copy(pausedReason = null)) }
@@ -61,34 +82,34 @@ internal class OpenVikingSyncCoordinator(
         outbox.recoverSending(connection)
         if (outbox.dao.syncState(connection)?.pausedReason != null) return OpenVikingSyncOutcome.PAUSED
         val active = outbox.dao.activeOperations(connection)
-        // Poll known tasks even when another operation needs manual reconciliation.
-        for (op in active.filter { it.state == "POLLING" }) {
-            if (now() < op.nextAttemptAt) continue
+        var polled = false
+        for (op in active) {
+            if (op.state != "POLLING" || now() < op.nextAttemptAt) continue
             outbox.renewLease(connection, owner)
             currentCoroutineContext().ensureActive()
-            try { outbox.pollResult(op, api.task(checkNotNull(op.taskId))) }
-            catch (failure: OpenVikingApiException) {
+            try {
+                outbox.pollResult(op, api.task(checkNotNull(op.taskId)))
+                polled = true
+            } catch (failure: OpenVikingApiException) {
                 outbox.deferPoll(op)
                 recordReadFailure(connection, failure)
                 return OpenVikingSyncOutcome.WAITING
             }
         }
-        val remaining = outbox.dao.activeOperations(connection)
-        if (remaining.any { it.state == "UNCERTAIN" }) return OpenVikingSyncOutcome.UNCERTAIN
+        val remaining = if (polled) outbox.dao.activeOperations(connection) else active
         val extracting = remaining.filter { it.state == "POLLING" }.mapTo(mutableSetOf()) { it.sessionId }
         if (pollOnly) return if (extracting.isNotEmpty()) OpenVikingSyncOutcome.WAITING else OpenVikingSyncOutcome.IDLE
+        var changed = false
         for (op in remaining.filter { it.state == "RETRY" }) {
             if (!force && now() < op.nextAttemptAt) return OpenVikingSyncOutcome.WAITING
             outbox.renewLease(connection, owner)
             if (!send(outbox.retry(op), api)) return OpenVikingSyncOutcome.WAITING
+            changed = true
             if (op.kind == "COMMIT") extracting += op.sessionId
         }
-        var changed = false
-        val sessions = outbox.dao.sessions(connection)
-        for (initial in sessions) {
+        for (session in outbox.dao.pendingSessions(connection)) {
             currentCoroutineContext().ensureActive()
-            val session = checkNotNull(outbox.dao.session(initial.id))
-            if (!session.remoteCreated && outbox.dao.pending(session.id).isNotEmpty()) {
+            if (!session.remoteCreated) {
                 outbox.renewLease(connection, owner)
                 if (!send(outbox.claimCreate(session), api)) return OpenVikingSyncOutcome.WAITING
             }
@@ -100,27 +121,15 @@ internal class OpenVikingSyncCoordinator(
                 changed = true
             }
         }
-        for (initial in sessions) {
+        for (session in outbox.dao.uncommittedSessions(connection)) {
             currentCoroutineContext().ensureActive()
-            val session = checkNotNull(outbox.dao.session(initial.id))
-            if (session.id in extracting || session.ackedSeq <= session.archivedSeq) continue
-            val tokens = outbox.dao.pendingTokens(session.id, session.archivedSeq)
-            val turns = outbox.dao.pendingTurns(session.id, session.archivedSeq)
-            val oldest = outbox.dao.oldestUncommitted(session.id, session.archivedSeq)
-            val explicit = outbox.dao.explicitPending(session.id, session.archivedSeq) > 0
-            val threshold = tokens >= settings.commitTokenThreshold || turns >= settings.commitTurnThreshold
-            val idle = now() - session.lastAppendAt >= settings.idleCommitMinutes * 60000L
-            val aged = oldest > 0 && now() - oldest >= 24L * 60 * 60 * 1000
-            val due = threshold || idle || aged
-            val intervalPassed = session.lastCommitAt == 0L || now() - session.lastCommitAt >= settings.minCommitIntervalSeconds * 1000L
-            val closed = outbox.isClosed(session)
-            if (turns > 0 && ((due && intervalPassed) || force || explicit || closed)) {
-                outbox.renewLease(connection, owner)
-                if (!send(outbox.claimCommit(session, keepTail = !force && !closed && !explicit && !idle && !aged && threshold), api)) {
-                    return OpenVikingSyncOutcome.WAITING
-                }
-                extracting += session.id
-            }
+            if (session.id in extracting) continue
+            val plan = outbox.dao.commitStats(session.id, session.archivedSeq)
+                .commitPlan(session, settings, now(), force, outbox.isClosed(session)) ?: continue
+            if (now() < plan.dueAt) continue
+            outbox.renewLease(connection, owner)
+            if (!send(outbox.claimCommit(session, plan.keepTail), api)) return OpenVikingSyncOutcome.WAITING
+            extracting += session.id
         }
         // Phase 1 has already archived through_seq. A background Phase 2 task must not block
         // later ordered appends; the server owns extraction concurrency, not the mobile client.
@@ -128,9 +137,9 @@ internal class OpenVikingSyncCoordinator(
     }
 
     private suspend fun send(operation: OpenVikingOperationEntity, api: OpenVikingSyncApi): Boolean {
-        currentCoroutineContext().ensureActive()
-        val session = checkNotNull(outbox.dao.session(operation.sessionId))
         try {
+            currentCoroutineContext().ensureActive()
+            val session = checkNotNull(outbox.dao.session(operation.sessionId))
             val commit = when (operation.kind) {
                 "CREATE" -> { api.createSession(outbox.request(operation)); null }
                 "BATCH" -> { api.addMessages(session.remoteSessionId, outbox.request(operation)); null }
@@ -155,7 +164,7 @@ internal class OpenVikingSyncCoordinator(
             }
             throw failure
         } catch (_: Exception) {
-            // Includes local persistence failure after a successful HTTP call: never assume it was unsent.
+            // A local failure after HTTP success can cause a duplicate on retry.
             withContext(NonCancellable) {
                 outbox.fail(operation, OpenVikingApiException(OpenVikingErrorCode.PROTOCOL_ERROR, mayHaveReachedServer = true))
             }

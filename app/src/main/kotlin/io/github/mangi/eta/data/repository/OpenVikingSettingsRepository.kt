@@ -10,6 +10,7 @@ import io.github.mangi.eta.data.model.OpenVikingLocalStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -31,11 +32,19 @@ internal object OpenVikingSettingsRepository {
     fun statusFlow(context: Context, connectionId: String?): Flow<OpenVikingLocalStatus> {
         if (connectionId == null) return flowOf(OpenVikingLocalStatus())
         val dao = EtaDatabase.get(context).openVikingDao()
-        return combine(dao.observeQueuedCount(connectionId), dao.observeUncertainCount(connectionId),
-            dao.observeSyncState(connectionId), dao.observeExtractingCount(connectionId)) { queued, uncertain, state, extracting ->
-            OpenVikingLocalStatus(queued, uncertain, extracting, state?.lastError ?: state?.pausedReason,
-                state?.lastSuccessAt ?: 0, state?.evictedCount ?: 0)
-        }
+        return combine(
+            dao.observeQueuedCount(connectionId), dao.observeSyncState(connectionId),
+            dao.observeExtractingCount(connectionId), dao.observeRetryAt(connectionId),
+        ) { queued, state, extracting, retryAt ->
+            OpenVikingLocalStatus(
+                queued = queued,
+                extracting = extracting,
+                lastError = state?.pausedReason ?: state?.lastError,
+                nextRetryAt = retryAt?.takeIf { it > 0 && state?.pausedReason == null },
+                lastSuccessAt = state?.lastSuccessAt ?: 0,
+                evictedCount = state?.evictedCount ?: 0,
+            )
+        }.distinctUntilChanged()
     }
 
     /** null means keep the published credential. Old encrypted slots survive failed publication. */

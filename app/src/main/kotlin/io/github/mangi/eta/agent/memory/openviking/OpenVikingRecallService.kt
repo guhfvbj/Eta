@@ -21,8 +21,9 @@ internal class OpenVikingRecallService(
         cancellation: OpenVikingCancellationSource,
         search: OpenVikingContextSearch,
     ): String {
-        if (!settings.enabled || !settings.autoRecall || queryForRecall(query).isEmpty()) return ""
-        val future = try { workers.submit<String> { search.search(request(settings, queryForRecall(query), sessionId)).injectableText() } }
+        if (!settings.enabled || !settings.autoRecall) return ""
+        val cleaned = queryForRecall(query).ifEmpty { return "" }
+        val future = try { workers.submit<String> { search.search(request(settings, cleaned, sessionId)).injectableText() } }
         catch (failure: Exception) {
             onFailure(failure)
             return ""
@@ -43,16 +44,18 @@ internal class OpenVikingRecallService(
     companion object {
         const val WINDOW_MAX_TOKENS = 120_000
         private val acknowledgements = setOf("ok", "okay", "thanks", "thank you", "好的", "好", "谢谢", "继续", "收到", "嗯")
-        private val internalTags = Regex(
-            """<(screen_context|assistant_screen_context|remote_memory|openviking-context|memory_core|memory_headings|tool_result|tool_output)(?=[\s/>])[^>]*>.*?(?:</\1\s*>|$)""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
 
-        fun limitQuery(text: String): String = text.substring(0, text.offsetByCodePoints(0, minOf(8000, text.codePointCount(0, text.length))))
+        fun limitQuery(text: String): String {
+            if (text.length <= 8000) return text
+            val count = minOf(8000, text.codePointCount(0, text.length))
+            return text.substring(0, text.offsetByCodePoints(0, count))
+        }
+
+        fun cleanQuery(text: String, credential: String): String =
+            limitQuery(OpenVikingCaptureSanitizer.outboundText(text, credential).orEmpty())
 
         fun queryForRecall(text: String, credential: String = ""): String {
-            val stripped = text.substringBefore("以下是系统在本次助理唤醒时提供的屏幕与应用数据").replace(internalTags, "")
-            val query = limitQuery(OpenVikingTextSafety.clean(stripped, credential))
+            val query = cleanQuery(text, credential)
             val normalized = query.lowercase().trim { it.isWhitespace() || it in "，。！、,.!？?" }
             return query.takeIf { normalized !in acknowledgements && query.count { !it.isWhitespace() } >= 3 }.orEmpty()
         }
@@ -64,9 +67,10 @@ internal class OpenVikingRecallService(
         fun format(response: ContextSearchResponse, credential: String, read: Boolean, budget: Int): Result {
             if (response.stats.rewrite == "no_relevant") return Result()
             val lead = provenance(read)
-            val digest = OpenVikingContextProjection.body(OpenVikingTextSafety.redact(response.digest, credential))
-            val rendered = OpenVikingContextProjection.neutralize(OpenVikingTextSafety.redact(response.rendered, credential))
-            val text = sequenceOf(digest, rendered).filter(String::isNotBlank).map { "$lead\n$it" }
+            val text = sequence {
+                yield(OpenVikingContextProjection.body(OpenVikingTextSafety.redact(response.digest, credential)))
+                yield(OpenVikingContextProjection.neutralize(OpenVikingTextSafety.redact(response.rendered, credential)))
+            }.filter(String::isNotBlank).map { "$lead\n$it" }
                 .firstOrNull { estimateOpenVikingTokens(it) <= budget } ?: return Result()
             return Result(text, response.uris().mapNotNull { uri ->
                 runCatching { OpenVikingUriPolicy.validate(uri) }.getOrNull()

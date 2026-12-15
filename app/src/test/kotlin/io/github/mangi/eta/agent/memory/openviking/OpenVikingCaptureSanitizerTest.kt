@@ -13,6 +13,13 @@ class OpenVikingCaptureSanitizerTest {
         assertEquals("I prefer Kotlin", OpenVikingCaptureSanitizer.clean("I prefer Kotlin\n以下是系统在本次助理唤醒时提供的屏幕与应用数据，供理解用户指代；secret"))
         assertNull(OpenVikingCaptureSanitizer.clean("<remote_memory>unfinished data"))
     }
+    @Test fun nestedToolResultsCannotLeakTheirTailIntoCapturedText() {
+        val block = "<tool_result><tool_result>private</tool_result>private tail</TOOL_RESULT>"
+        assertEquals("I prefer Kotlin", OpenVikingCaptureSanitizer.clean("I prefer ${block}Kotlin"))
+        assertNull(OpenVikingCaptureSanitizer.clean("I prefer Kotlin <tool_result><remote_memory>private</tool_result>"))
+        assertNull(OpenVikingCaptureSanitizer.clean("I prefer Kotlin <remote_memory>private</remote_memory<tool_output>"))
+    }
+
     @Test fun removesSecretsAndPrivateKeysWithoutDependingOnCurrentCredential() {
         val clean = OpenVikingCaptureSanitizer.clean("My preference is Kotlin\nAuthorization: Bearer fixture-token\napi_key=fixture-secret\npassword=fixture-password\nsk-12345678901234567890\ncurrent-credential", "current-credential")!!
         for (secret in listOf("fixture-token", "fixture-secret", "fixture-password", "sk-12345678901234567890", "current-credential")) assertFalse(clean.contains(secret))

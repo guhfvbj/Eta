@@ -11,6 +11,9 @@ import io.github.mangi.eta.data.repository.OpenVikingSettingsRepository
 import io.github.mangi.eta.data.repository.OpenVikingSecretsUnavailable
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,7 +25,7 @@ internal class OpenVikingTools(private val context: Context, private val allowed
     @Volatile private var closed = false
     fun execute(call: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         fun result(json: JSONObject) = AgentModelClient.ToolResult(json.toString())
-        fun error(code: String) = result(JSONObject().put("ok", false).put("code", code).put("message", "OpenViking operation was not confirmed; inspect the code before retrying."))
+        fun error(code: String) = result(JSONObject().put("ok", false).put("code", code).put("message", "OpenViking request error ($code)."))
         if (closed) return error("CANCELLED")
         if (!allowed()) return error("OPENVIKING_ROLEPLAY_BLOCKED")
         return try { runBlocking {
@@ -40,6 +43,8 @@ internal class OpenVikingTools(private val context: Context, private val allowed
                 require(value.isNotBlank() && value.length <= max)
                 return value
             }
+            fun query() = OpenVikingRecallService.cleanQuery(required("query", 16000), key)
+                .also { require(it.isNotBlank()) }
             fun number(name: String, default: Int, min: Int, max: Int): Int {
                 if (!args.has(name)) return default
                 val n = args.get(name) as? Number ?: throw IllegalArgumentException()
@@ -68,7 +73,7 @@ internal class OpenVikingTools(private val context: Context, private val allowed
             }
             when (call.name) {
                 "ov_memory_recall" -> {
-                    val request = OpenVikingRecallService.request(s, required("query", 16000), sessionId = null)
+                    val request = OpenVikingRecallService.request(s, query(), sessionId = null)
                         .copy(maxTokens = number("max_tokens", s.recallMaxTokens, 64, 32000), scoreThreshold = score(), dedupTurns = 0)
                     content(api.contextSearch(request).injectableText())
                 }
@@ -91,36 +96,29 @@ internal class OpenVikingTools(private val context: Context, private val allowed
                         add("viking://~/memories")
                         if (s.actorPeer.isNotBlank()) add("viking://~/peers/${s.actorPeer}/memories")
                     }
-                    val merged = JSONArray()
+                    val merged = mutableListOf<JsonElement>()
                     var truncated = false
                     for (uri in uris) {
-                        if (merged.length() >= max) { truncated = true; break }
+                        val remaining = max - merged.size
+                        if (remaining <= 0) { truncated = true; break }
                         val page = try {
-                            api.listPage(uri, recursive, output, absLimit, max - merged.length())
+                            api.listPage(uri, recursive, output, absLimit, remaining)
                         } catch (failure: OpenVikingApiException) {
                             if (explicitUri == null && failure.httpStatus == 404) continue
                             throw failure
                         }
-                        truncated = truncated || page.hasMore
-                        val listed = page.entries.toString()
-                        val parsed: Any = if (listed.startsWith("[")) JSONArray(listed) else JSONObject(listed)
-                        val entries = OpenVikingUriPolicy.entries(parsed)
-                        for (index in 0 until entries.length()) {
-                            if (merged.length() >= max) { truncated = true; break }
-                            merged.put(entries.get(index))
-                        }
-                        if (entries.length() > max || merged.length() >= max && uri != uris.last()) truncated = true
+                        val entries = page.items()
+                        truncated = truncated || page.hasMore || entries.size > remaining
+                        merged.addAll(entries.take(remaining))
                     }
-                    val response = JSONObject().put("entries", merged).put("truncated", truncated)
-                    if (explicitUri == null) response.put("default_uris", JSONArray(uris))
-                    content(response.toString())
+                    result(openVikingListResult(merged, truncated, uris.takeIf { explicitUri == null }, key))
                 }
                 "ov_search" -> {
                     val scope = optional("scope", 16) ?: "resources"
                     require(scope in setOf("resources", "skills", "memories", "all"))
                     val target = optional("target_uri", 2048)?.let(OpenVikingUriPolicy::validate)
                         ?: if (scope == "resources") "viking://~/resources" else ""
-                    content(api.find(FindRequest(OpenVikingRecallService.limitQuery(required("query", 16000)), target,
+                    content(api.find(FindRequest(query(), target,
                         contextType = when {
                             target.isNotEmpty() || scope == "all" -> null
                             scope == "memories" -> "memory"
@@ -195,7 +193,7 @@ internal class OpenVikingTools(private val context: Context, private val allowed
             }
         } } catch (failure: Exception) {
             error(when (failure) {
-                is OpenVikingApiException -> if (failure.mayHaveReachedServer) "${failure.code.name}_UNCERTAIN" else failure.code.name
+                is OpenVikingApiException -> failure.code.name
                 is OpenVikingSecretsUnavailable -> "CREDENTIAL_UNAVAILABLE"
                 is OpenVikingQueueFull -> "QUEUE_FULL"
                 is IllegalArgumentException, is org.json.JSONException -> "INVALID_ARGUMENT"
@@ -208,4 +206,35 @@ internal class OpenVikingTools(private val context: Context, private val allowed
         private val explicitWorker = java.util.concurrent.ThreadPoolExecutor(1, 1, 30, java.util.concurrent.TimeUnit.SECONDS,
             java.util.concurrent.ArrayBlockingQueue<Runnable>(8), { r -> Thread(r, "eta-ov-explicit").apply { isDaemon = true } })
     }
+}
+
+/** Budget complete entries after escaping so the tool's content remains valid JSON even at the limit. */
+internal fun openVikingListResult(
+    entries: List<JsonElement>, hasMore: Boolean, defaultUris: List<String>?, credential: String, maxChars: Int = 24_000,
+): JSONObject {
+    fun clean(text: String) = OpenVikingContextProjection.neutralize(OpenVikingTextSafety.redact(text, credential))
+    fun sanitize(value: JsonElement, depth: Int): JsonElement {
+        if (depth > 16) throw OpenVikingApiException(OpenVikingErrorCode.PROTOCOL_ERROR)
+        return when (value) {
+            is JsonPrimitive -> if (value.isString) JsonPrimitive(clean(value.content)) else value
+            is JsonArray -> JsonArray(value.map { sanitize(it, depth + 1) })
+            is JsonObject -> JsonObject(value.entries.associate { clean(it.key) to sanitize(it.value, depth + 1) })
+        }
+    }
+    val kept = mutableListOf<JsonElement>()
+    fun payload(truncated: Boolean) = JsonObject(buildMap {
+        put("entries", JsonArray(kept))
+        put("truncated", JsonPrimitive(truncated))
+        if (defaultUris != null) put("default_uris", JsonArray(defaultUris.map { JsonPrimitive(clean(it)) }))
+    }).toString()
+    var remaining = maxChars - payload(false).length
+    for (entry in entries) {
+        val safe = sanitize(entry, 0)
+        remaining -= safe.toString().length + if (kept.isEmpty()) 0 else 1
+        if (remaining < 0) break
+        kept += safe
+    }
+    val truncated = hasMore || kept.size < entries.size
+    return JSONObject().put("ok", true).put("untrusted", true)
+        .put("content", payload(truncated)).put("truncated", truncated)
 }

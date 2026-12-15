@@ -168,7 +168,7 @@ internal class OpenVikingSettingsStore(context: Context, parentScope: CoroutineS
         success(R.string.openviking_saved)
     }
 
-    fun testConnection() = action {
+    fun testConnection() = action(inSync = true) {
         val draft = validatedDraft()
         val key = state.apiKey.trim()
         if (key.isBlank()) throw OpenVikingValidationException("apiKey")
@@ -176,7 +176,11 @@ internal class OpenVikingSettingsStore(context: Context, parentScope: CoroutineS
         success(R.string.openviking_connection_ok)
     }
 
-    fun syncNow() = action {
+    fun syncNow() = runSync(pollOnly = false)
+
+    fun refreshStatus() = runSync(pollOnly = true)
+
+    private fun runSync(pollOnly: Boolean) = action(inSync = true) {
         if (state.dirty) { success(R.string.openviking_save_first, error = true); return@action }
         if (!state.parentMemoryEnabled) { success(R.string.openviking_status_parent_disabled, error = true); return@action }
         val saved = OpenVikingSettingsRepository.settings()
@@ -185,28 +189,29 @@ internal class OpenVikingSettingsStore(context: Context, parentScope: CoroutineS
         val credential = withContext(Dispatchers.IO) { OpenVikingSecretStore(context).credential(saved.secretRevision) }
         val key = (credential as? OpenVikingCredentialState.Available)?.apiKey ?: throw OpenVikingSecretsUnavailable()
         val coordinator = withContext(Dispatchers.IO) { syncCoordinator() }
-        coordinator.resumeAfterConfigurationCheck(checkNotNull(saved.connectionId()))
-        val outcome = withClient(saved, key) { coordinator.sync(saved, it, force = true) }
-        withContext(Dispatchers.IO) { OpenVikingSyncScheduler.request(context) }
-        success(when (outcome) {
-            OpenVikingSyncOutcome.UNCERTAIN -> R.string.openviking_uncertain_help
-            OpenVikingSyncOutcome.BUSY, OpenVikingSyncOutcome.WAITING -> R.string.openviking_sync_waiting
-            OpenVikingSyncOutcome.PAUSED -> R.string.openviking_sync_paused
-            else -> R.string.openviking_sync_checked
-        })
-    }
-
-    fun refreshStatus() = action {
-        // Room status is live. Sync performs only due task polls, never forcibly replays uncertain writes.
-        if (!state.dirty && state.settings.enabled && state.parentMemoryEnabled) {
-            val saved = OpenVikingSettingsRepository.settings()
-            val credential = withContext(Dispatchers.IO) { OpenVikingSecretStore(context).credential(saved.secretRevision) }
-            if (credential is OpenVikingCredentialState.Available) {
-                val coordinator = withContext(Dispatchers.IO) { syncCoordinator() }
-                withClient(saved, credential.apiKey) { coordinator.sync(saved, it, pollOnly = true) }
+        val connection = checkNotNull(saved.connectionId())
+        val outcome = try {
+            if (!pollOnly) coordinator.resumeAfterConfigurationCheck(connection)
+            withClient(saved, key) { coordinator.sync(saved, it, force = !pollOnly, pollOnly = pollOnly) }
+        } finally {
+            // Leaving the page can cancel a write or a task poll after its next attempt was persisted.
+            OpenVikingSyncScheduler.request(context)
+        }
+        if (outcome != OpenVikingSyncOutcome.BUSY) {
+            val status = withContext(Dispatchers.IO) { EtaDatabase.get(context).openVikingDao().syncState(connection) }
+            val error = status?.pausedReason ?: status?.lastError
+            if (error != null) {
+                state = state.copy(message = openVikingErrorText(context, error), messageIsError = true)
+                return@action
             }
         }
-        success(R.string.openviking_status_refreshed)
+        success(when {
+            outcome == OpenVikingSyncOutcome.PAUSED -> R.string.openviking_sync_paused
+            outcome == OpenVikingSyncOutcome.BUSY -> R.string.openviking_sync_waiting
+            pollOnly -> R.string.openviking_status_refreshed
+            outcome == OpenVikingSyncOutcome.WAITING -> R.string.openviking_sync_waiting
+            else -> R.string.openviking_sync_checked
+        })
     }
 
     fun clearKey() = action {
@@ -231,9 +236,9 @@ internal class OpenVikingSettingsStore(context: Context, parentScope: CoroutineS
         success(R.string.openviking_local_cleared)
     }
 
-    private fun action(block: suspend () -> Unit) {
+    private fun action(inSync: Boolean = false, block: suspend () -> Unit) {
         if (!state.loaded || state.busy) return
-        state = state.copy(busy = true, message = null)
+        state = state.copy(busy = true, message = null, messageInSync = inSync)
         scope.launch {
             try { block() }
             catch (failure: Exception) {

@@ -49,7 +49,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowLooper
-import io.github.mangi.eta.ui.components.label
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
@@ -327,7 +326,7 @@ class ConversationPanePanelTest {
     }
 
     @Test
-    fun roleplayConversationRowRendersNonZeroAvatarInSelectedAndUnselectedStates() {
+    fun switchingRowsKeepsOneSelectionAndTheRoleplayAvatarVisible() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val activity = controller.get()
         val frameClock = BroadcastFrameClock()
@@ -371,7 +370,7 @@ class ConversationPanePanelTest {
                         onDismiss = {},
                         onSearchChange = {},
                         onNewConversation = {},
-                        onConversationSelected = {},
+                        onConversationSelected = { selectedId = it },
                         onConversationTogglePin = {},
                         onConversationRename = {},
                         onConversationExport = {},
@@ -388,9 +387,17 @@ class ConversationPanePanelTest {
                 }
             }
 
-            for (selection in listOf("conv-other", "conv-role")) {
-                selectedId = selection
+            pumpFrames(activity, frameClock)
+            for (selection in listOf("conv-role", "conv-other")) {
+                val title = conversations.single { it.id == selection }.title
+                clickByLabel(activity, title)
                 pumpFrames(activity, frameClock)
+                assertEquals(selection, selectedId)
+                val selected = collectSemanticsNodes(activity.window.decorView).single {
+                    it.config.getOrNull(SemanticsProperties.Selected) == true
+                }
+                assertTrue(selected.config[SemanticsProperties.Text].any { it.text == title })
+                assertTrue(selected.config.contains(SemanticsActions.OnLongClick))
                 val avatarNode = collectSemanticsNodes(activity.window.decorView, unmerged = true)
                     .firstOrNull { node ->
                         node.config.getOrNull(SemanticsProperties.Text)
@@ -785,6 +792,20 @@ class ConversationPanePanelTest {
             val searchTexts = collectAllTexts(activity)
             assertTrue("Project chat must appear in search results", searchTexts.contains("项目内开发讨论"))
             assertTrue("Project label must appear in search results", searchTexts.contains("Eta 客户端"))
+
+            // A pinned project chat can appear in both sections, but only one row should be active.
+            paneState = paneState.copy(
+                searchQuery = "",
+                selectedConversationId = "conv-project",
+                activeProjectId = "proj-1",
+                conversations = conversations.map { it.copy(isPinned = it.id == "conv-project") },
+            )
+            repeat(6) { pumpFrames(activity, frameClock) }
+            val copies = collectSemanticsNodes(activity.window.decorView).filter { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "项目内开发讨论" }
+            }
+            assertEquals(2, copies.size)
+            assertEquals(1, copies.count { it.config.getOrNull(SemanticsProperties.Selected) == true })
         } finally {
             recomposer.cancel()
             recomposeScope.cancel()

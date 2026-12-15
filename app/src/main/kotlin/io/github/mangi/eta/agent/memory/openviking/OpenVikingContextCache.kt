@@ -40,17 +40,38 @@ internal class OpenVikingContextCache(
     }
 
     suspend fun frozen(connection: String, scope: String, message: String, epoch: Int): String? =
-        dao.injection(connection, openVikingHash(scope), message, epoch)?.let {
-            it.payloadCipher?.let { bytes -> cipher.decrypt(bytes, injectionAad(connection, scope, message, epoch)).toString(Charsets.UTF_8) } ?: ""
+        dao.injection(connection, openVikingHash(scope), message, epoch)?.let(::decodeInjection)
+
+    /** Only persisted pins belong in the result. An empty pin differs from a missing row. */
+    suspend fun frozenMessages(connection: String, scope: String, messages: List<String>, epoch: Int): Map<String, String> {
+        if (messages.isEmpty()) return emptyMap()
+        val key = openVikingHash(scope)
+        val result = mutableMapOf<String, String>()
+        // Bound both SQLite bind parameters and the number of encrypted blobs held at once.
+        for (batch in messages.distinct().chunked(32)) {
+            for (row in dao.injections(connection, key, batch, epoch)) result[row.messageId] = decodeInjection(row)
         }
+        return result
+    }
+
+    private fun decodeInjection(row: OpenVikingInjectionEntity): String {
+        val bytes = row.payloadCipher ?: return ""
+        val aad = injectionAad(row.connectionId, row.localScopeKey, row.messageId, row.contextEpoch)
+        return cipher.decrypt(bytes, aad).toString(Charsets.UTF_8)
+    }
 
     suspend fun freeze(connection: String, scope: String, message: String, epoch: Int, rendered: String): String = db.withTransaction {
         frozen(connection, scope, message, epoch)?.let { return@withTransaction it }
-        dao.putInjection(OpenVikingInjectionEntity(connection, openVikingHash(scope), message, epoch,
-            if (rendered.isBlank()) "EMPTY" else "INJECTED",
-            rendered.takeIf(String::isNotBlank)?.let { cipher.encrypt(it.toByteArray(Charsets.UTF_8), injectionAad(connection, scope, message, epoch)) },
-            tokenCount = estimateOpenVikingTokens(rendered), createdAt = now()))
+        saveInjection(connection, scope, message, epoch, rendered)
         rendered
+    }
+
+    private suspend fun saveInjection(connection: String, scope: String, message: String, epoch: Int, rendered: String) {
+        val key = openVikingHash(scope)
+        dao.putInjection(OpenVikingInjectionEntity(connection, key, message, epoch,
+            if (rendered.isBlank()) "EMPTY" else "INJECTED",
+            rendered.takeIf(String::isNotBlank)?.let { cipher.encrypt(it.toByteArray(Charsets.UTF_8), injectionAad(connection, key, message, epoch)) },
+            tokenCount = estimateOpenVikingTokens(rendered), createdAt = now()))
     }
 
     @Serializable
@@ -71,7 +92,7 @@ internal class OpenVikingContextCache(
         val window = window(connection, scope, epoch)
         val first = opening.takeUnless { window.opened }.orEmpty()
         val block = OpenVikingContextProjection.render(listOf(first, recall).filter(String::isNotBlank).joinToString("\n\n"))
-        freeze(connection, scope, id, epoch, block)
+        saveInjection(connection, scope, id, epoch, block)
         val next = Window(
             opened = window.opened || first.isNotBlank() || openingComplete,
             spent = window.spent + estimateOpenVikingTokens(recall),
@@ -81,16 +102,17 @@ internal class OpenVikingContextCache(
         block
     }
 
-    suspend fun pinSystemPrompt(connection: String, scope: String, epoch: Int, prompt: OpenVikingOpening.SystemPrompt):
+    suspend fun pinSystemPrompt(connection: String, scope: String, epoch: Int, soul: String?, identity: String?):
         OpenVikingOpening.SystemPrompt = db.withTransaction {
         val key = windowKey(scope, epoch)
-        suspend fun pin(file: OpenVikingOpening.PromptFile, text: String): String {
+        suspend fun pin(file: OpenVikingOpening.PromptFile, text: String?): String {
             val kind = "${file.kind}_pin"
-            return value(connection, kind, key) ?: text.also { putValue(connection, kind, key, it) }
+            // Empty/404 is a successful read. A transport failure (null) must remain eligible next run.
+            return value(connection, kind, key) ?: text?.also { putValue(connection, kind, key, it) }.orEmpty()
         }
         OpenVikingOpening.SystemPrompt(
-            soul = pin(OpenVikingOpening.PromptFile.SOUL, prompt.soul),
-            identity = pin(OpenVikingOpening.PromptFile.IDENTITY, prompt.identity),
+            soul = pin(OpenVikingOpening.PromptFile.SOUL, soul),
+            identity = pin(OpenVikingOpening.PromptFile.IDENTITY, identity),
         )
     }
 
@@ -110,6 +132,6 @@ internal class OpenVikingContextCache(
             cipher.encrypt(text.toByteArray(Charsets.UTF_8), aad(connection, kind, key)), ttl?.let { now() + it } ?: Long.MAX_VALUE))
 
     private fun windowKey(scope: String, epoch: Int) = "${openVikingHash(scope)}:$epoch"
-    private fun injectionAad(c: String, s: String, m: String, e: Int) = "$c:injections:${openVikingHash(s)}:$m:$e:v1"
+    private fun injectionAad(c: String, scopeKey: String, m: String, e: Int) = "$c:injections:$scopeKey:$m:$e:v1"
     private fun aad(c: String, kind: String, key: String) = "$c:cache:$kind:$key:v1"
 }

@@ -42,6 +42,7 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun OpenVikingSettingsScreen(onBack: () -> Unit) {
@@ -133,18 +134,18 @@ internal fun OpenVikingSettingsPage(store: OpenVikingSettingsStore, onBack: () -
                         OVSwitch(R.string.openviking_allow_metered_sync, s.allowMeteredSync, !state.busy) {
                             store.edit { current -> current.copy(allowMeteredSync = it) }
                         }
-                        val summary = openVikingSummaryText(
+                        val summary = if (state.dirty) stringResource(R.string.openviking_save_first) else openVikingSummaryText(
                             LocalContext.current, s, state.status,
                             state.apiKey.isNotBlank() && !state.credentialUnavailable, state.parentMemoryEnabled,
                         )
                         BasicComponent(
                             title = summary,
-                            summary = stringResource(
-                                R.string.openviking_sync_counts, state.status.queued, state.status.uncertain, state.status.evictedCount,
+                            summary = if (state.dirty) null else stringResource(
+                                R.string.openviking_sync_counts, state.status.queued, state.status.evictedCount,
                             ),
                         )
                         Column {
-                            if (state.status.lastSuccessAt > 0) {
+                            if (!state.dirty && state.status.lastSuccessAt > 0) {
                                 val timestamp = state.status.lastSuccessAt
                                 val configuration = LocalConfiguration.current
                                 val formatted = remember(timestamp, configuration) {
@@ -152,12 +153,12 @@ internal fun OpenVikingSettingsPage(store: OpenVikingSettingsStore, onBack: () -
                                 }
                                 OVNote(stringResource(R.string.openviking_last_sync, formatted))
                             }
-                            if (state.status.uncertain > 0) OVNote(stringResource(R.string.openviking_uncertain_help))
                         }
                         OVFields {
                             OVButton(stringResource(R.string.openviking_test_connection), !state.busy, store::testConnection)
-                            OVButton(stringResource(R.string.openviking_sync_now), !state.busy, store::syncNow)
-                            OVButton(stringResource(R.string.openviking_refresh_status), !state.busy, store::refreshStatus)
+                            OVButton(stringResource(R.string.openviking_sync_now), state.canSync, store::syncNow)
+                            OVButton(stringResource(R.string.openviking_refresh_status), state.canSync, store::refreshStatus)
+                            if (state.messageInSync) state.message?.let { OVNote(it, state.messageIsError) }
                             OVButton(stringResource(R.string.openviking_clear_key), !state.busy, { confirm = ClearAction.Key })
                             OVButton(stringResource(R.string.openviking_clear_local), !state.busy, { confirm = ClearAction.Local })
                         }
@@ -211,7 +212,7 @@ internal fun OpenVikingSettingsPage(store: OpenVikingSettingsStore, onBack: () -
                         stringResource(if (state.busy) R.string.openviking_working else R.string.openviking_save),
                         !state.busy, store::save, primary = true,
                     )
-                    state.message?.let { OVNote(it) }
+                    if (!state.messageInSync) state.message?.let { OVNote(it, state.messageIsError) }
                 }
             }
         }
@@ -278,6 +279,10 @@ private fun OVButton(text: String, enabled: Boolean, onClick: () -> Unit, primar
 }
 
 @Composable
-private fun OVNote(text: String) {
-    Text(text = text, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+private fun OVNote(text: String, error: Boolean = false) {
+    Text(
+        text = text,
+        color = if (error) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+    )
 }

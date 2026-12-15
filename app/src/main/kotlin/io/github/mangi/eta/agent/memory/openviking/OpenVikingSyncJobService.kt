@@ -75,7 +75,7 @@ internal class OpenVikingSyncJobService : JobService() {
     }
     override fun onStopJob(params: JobParameters): Boolean {
         stopped.set(true); source?.cancel(); work?.interrupt()
-        return true // JobScheduler restores connectivity/backoff constraints; uncertain writes stay quarantined.
+        return true // JobScheduler restores connectivity and backoff constraints.
     }
     override fun onDestroy() { stopped.set(true); source?.cancel(); work?.interrupt(); super.onDestroy() }
     companion object {

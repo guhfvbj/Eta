@@ -4,6 +4,8 @@ import android.content.Context
 import io.github.mangi.eta.R
 import io.github.mangi.eta.data.model.OpenVikingLocalStatus
 import io.github.mangi.eta.data.model.OpenVikingSettings
+import java.text.DateFormat
+import java.util.Date
 
 /** API key lives only in this remembered store, never in rememberSaveable / navigation arguments. */
 internal data class OpenVikingSettingsUiState(
@@ -19,7 +21,10 @@ internal data class OpenVikingSettingsUiState(
     val status: OpenVikingLocalStatus = OpenVikingLocalStatus(),
     val message: String? = null,
     val messageIsError: Boolean = false,
+    val messageInSync: Boolean = false,
 ) {
+    val canSync: Boolean get() = loaded && !busy && !dirty && settings.enabled && parentMemoryEnabled
+
     override fun toString(): String = "OpenVikingSettingsUiState(loaded=$loaded, busy=$busy, apiKey=[redacted])"
 }
 
@@ -31,7 +36,11 @@ internal fun openVikingSummaryText(
     !parentEnabled -> context.getString(R.string.openviking_status_parent_disabled)
     !credentialAvailable || runCatching { settings.validate(); settings.connectionId() }.getOrNull() == null ->
         context.getString(R.string.openviking_status_unconfigured)
-    status.uncertain > 0 -> context.getString(R.string.openviking_status_uncertain, status.uncertain)
+    status.nextRetryAt != null -> {
+        val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(status.nextRetryAt))
+        val retry = context.getString(R.string.openviking_status_retry, time)
+        status.lastError?.let { "${openVikingErrorText(context, it)} · $retry" } ?: retry
+    }
     status.lastError != null -> context.getString(R.string.openviking_status_error, openVikingErrorText(context, status.lastError))
     status.extracting > 0 -> context.getString(R.string.openviking_status_extracting)
     status.queued > 0 -> context.getString(R.string.openviking_status_queued, status.queued)

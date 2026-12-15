@@ -1767,15 +1767,14 @@
     <string name="openviking_status_disabled">未启用</string>
     <string name="openviking_status_parent_disabled">已暂停：记忆总开关已关闭</string>
     <string name="openviking_status_unconfigured">待配置或重新填写密钥</string>
-    <string name="openviking_status_uncertain">%1$d 项操作送达状态待核对</string>
+    <string name="openviking_status_retry">%1$s 起自动重试</string>
     <string name="openviking_status_error">同步暂停或失败：%1$s</string>
     <string name="openviking_status_extracting">已归档，正在抽取记忆</string>
     <string name="openviking_status_queued">待同步 %1$d 条消息</string>
     <string name="openviking_status_ready">已启用，最近同步成功</string>
     <string name="openviking_status_configured">已配置，等待连接测试或同步</string>
-    <string name="openviking_sync_counts">待同步 %1$d · 待核对 %2$d · 已淘汰 %3$d</string>
+    <string name="openviking_sync_counts">待同步 %1$d · 已淘汰 %2$d</string>
     <string name="openviking_last_sync">最近同步成功：%1$s</string>
-    <string name="openviking_uncertain_help">请求可能已到达服务器，不会自动重发。请先核对服务端，再决定是否清除本地送达记录。</string>
     <string name="openviking_error_auth">鉴权失败，请检查密钥</string>
     <string name="openviking_error_tls">TLS 证书校验失败</string>
     <string name="openviking_error_timeout">请求超时</string>

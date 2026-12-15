@@ -64,6 +64,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
@@ -121,9 +122,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import io.github.mangi.eta.ui.components.CharacterAvatar
 import io.github.mangi.eta.ui.components.TopLayer
 import io.github.mangi.eta.ui.components.captureGlassBackdrop
-import io.github.mangi.eta.ui.components.color
 import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
-import io.github.mangi.eta.ui.components.label
 import io.github.mangi.eta.ui.components.rememberGlassBackdrop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -542,7 +541,9 @@ internal fun ConversationPanePanel(
                                                         val isChecked = conversation.id in selectedIds
                                                         ConversationHistoryRow(
                                                             conversation = conversation,
-                                                            isCurrentConversation = conversation.id == state.selectedConversationId,
+                                                            // 置顶区展开时，同一对话只在置顶区显示当前选中态。
+                                                            isCurrentConversation = conversation.id == state.selectedConversationId &&
+                                                                !(conversation.isPinned && pinnedExpanded),
                                                             showProjectBadge = false,
                                                             leadingIndent = ProjectChildIndent,
                                                             selectionMode = selectionMode,
@@ -977,12 +978,7 @@ private fun PaneProjectRow(
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
     val showMoreButton = expanded || isActiveProject
     val selectedRowColor = if (isDark) Color.White.copy(alpha = 0.09f) else conversationPaneCardColor()
-    val targetBg = if (isDraftActive) selectedRowColor else Color.Transparent
-    val bg by animateColorAsState(
-        targetValue = targetBg,
-        animationSpec = tween(150),
-        label = "PaneProjectRowBg",
-    )
+    val bg = if (isDraftActive) selectedRowColor else Color.Transparent
     // 展开态下将文件夹标题 softly 降权，让下方缩进展开的子对话成为清晰焦点。
     val labelColor = when {
         isDraftActive -> colors.onSurface
@@ -1261,16 +1257,16 @@ private fun ConversationHistoryRow(
     val selected = !selectionMode && isCurrentConversation
 
     val selectedRowColor = if (isDark) Color.White.copy(alpha = 0.09f) else conversationPaneCardColor()
-    val targetBackground = when {
-        selectionMode && checked -> colors.primary.copy(alpha = if (isDark) 0.16f else 0.09f)
+    // 单选背景随当前会话同步切换，避免新旧行在抽屉收起时交叉淡入淡出。
+    val rowBackground = when {
+        selectionMode -> animateColorAsState(
+            targetValue = if (checked) colors.primary.copy(alpha = if (isDark) 0.16f else 0.09f) else Color.Transparent,
+            animationSpec = tween(150),
+            label = "PaneMultiSelectBackground",
+        ).value
         selected -> selectedRowColor
         else -> Color.Transparent
     }
-    val rowBackground by animateColorAsState(
-        targetValue = targetBackground,
-        animationSpec = tween(150),
-        label = "PaneRowBackground",
-    )
     val rowModifier = Modifier.squircleSurface(
         color = rowBackground,
         cornerRadius = ConversationPanelMetrics.RowCornerRadius,
@@ -1297,7 +1293,10 @@ private fun ConversationHistoryRow(
                 .heightIn(min = ConversationPanelMetrics.RowMinHeight)
                 .onGloballyPositioned { rowBounds = it.boundsInWindow() }
                 .then(rowModifier)
+                .semantics { if (!selectionMode) this.selected = selected }
                 .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = if (selectionMode) LocalIndication.current else null,
                     onClick = onClick,
                     onLongClick = if (selectionMode) {
                         null

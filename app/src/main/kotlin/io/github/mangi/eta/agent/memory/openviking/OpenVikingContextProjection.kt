@@ -55,14 +55,34 @@ internal object OpenVikingContextProjection {
 
 /** Shared explicit-store/result boundary; automatic collection also applies capture provenance. */
 internal object OpenVikingTextSafety {
-    private val injected = Regex("<(openviking-context|relevant-memories|remote_memory|memory_core|memory_headings)\\b[^>]*>.*?</\\1\\s*>",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val injected = Regex(
+        """<(/?)(remote_memory|memory_core|memory_headings|openviking-context|relevant-memories|screen_context|assistant_screen_context|tool_result|tool_output|openviking_soul|openviking_identity)\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val secret = Regex("(?i)((?:authorization|api[_-]?key|access[_-]?token|password|passphrase|secret)[\"']?\\s*[:=]\\s*[\"']?(?:bearer\\s+)?)[^\\s,;\"'<>]+")
     private val privateKey = Regex("-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----", RegexOption.DOT_MATCHES_ALL)
     fun clean(text: String, credential: String = ""): String {
-        var value = text
-        repeat(8) { value = value.replace(injected, "") }
-        return redact(value, credential)
+        if ('<' !in text) return redact(text, credential)
+        // A lazy block regex can leak the tail of nested tags with the same name.
+        val tags = ArrayDeque<String>()
+        val plain = StringBuilder()
+        var start = 0
+        var tagEnd = -1
+        for (match in injected.findAll(text)) {
+            if (match.range.first <= tagEnd) return ""
+            tagEnd = text.indexOf('>', match.range.last + 1)
+            if (tagEnd < 0) return ""
+            val name = match.groupValues[2]
+            if (match.groupValues[1].isEmpty()) {
+                if (tags.isEmpty()) plain.append(text, start, match.range.first)
+                tags.addLast(name)
+            } else {
+                if (!name.equals(tags.removeLastOrNull(), ignoreCase = true)) return ""
+                if (tags.isEmpty()) start = tagEnd + 1
+            }
+        }
+        if (tags.isNotEmpty()) return ""
+        return redact(plain.append(text, start, text.length).toString(), credential)
     }
 
     fun redact(text: String, credential: String = ""): String {

@@ -8,8 +8,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -88,7 +90,14 @@ internal class OpenVikingHttpClient(
 
     fun write(request: WriteContentRequest): JsonElement = raw("POST", listOf("api", "v1", "content", "write"), json.encodeToString(request), mutation = true)
 
-    data class Listing(val entries: JsonElement, val hasMore: Boolean)
+    data class Listing(val entries: JsonElement, val hasMore: Boolean) {
+        fun items(): JsonArray = when (val value = entries) {
+            is JsonArray -> value
+            is JsonObject -> (value["entries"] as? JsonArray) ?: (value["items"] as? JsonArray)
+                ?: (value["files"] as? JsonArray) ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+    }
 
     fun list(uri: String, recursive: Boolean = false, output: String = "original",
         absLimit: Int? = null, nodeLimit: Int? = null,
@@ -104,10 +113,11 @@ internal class OpenVikingHttpClient(
             nodeLimit?.let { put("node_limit", it.toString()) }
         }, unwrap = false) as JsonObject
         val entries = response.getValue("result")
-        if (entries !is kotlinx.serialization.json.JsonArray && entries !is JsonObject) {
+        if (entries !is JsonArray && entries !is JsonObject) {
             throw OpenVikingApiException(OpenVikingErrorCode.PROTOCOL_ERROR)
         }
-        return Listing(entries, response["has_more"]?.toString() == "true")
+        val more = response["has_more"]?.toString() == "true" || (entries as? JsonObject)?.get("has_more")?.toString() == "true"
+        return Listing(entries, more)
     }
 
     fun skills(nodeLimit: Int): JsonElement = raw("GET", listOf("api", "v1", "skills"),
@@ -144,7 +154,7 @@ internal class OpenVikingHttpClient(
     override fun task(taskId: String): TaskStatusResponse = decode(raw("GET", listOf("api", "v1", "tasks", taskId)))
 
     private inline fun <reified T> decode(element: JsonElement, mutation: Boolean = false): T = try {
-        json.decodeFromString<T>(element.toString())
+        json.decodeFromJsonElement<T>(element)
     } catch (_: Exception) { throw OpenVikingApiException(OpenVikingErrorCode.PROTOCOL_ERROR, mayHaveReachedServer = mutation) }
 
     private fun remaining(end: Long): Long {

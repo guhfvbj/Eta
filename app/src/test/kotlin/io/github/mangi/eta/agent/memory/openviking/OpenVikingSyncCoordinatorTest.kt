@@ -3,9 +3,11 @@ package io.github.mangi.eta.agent.memory.openviking
 import android.app.Application
 import io.github.mangi.eta.data.repository.OpenVikingPayloadCipher
 import io.github.mangi.eta.data.repository.OpenVikingSecretsUnavailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -66,18 +68,54 @@ class OpenVikingSyncCoordinatorTest {
         }
     }
 
-    @Test fun ambiguousTimeoutIsNotReplayedEvenByExplicitSync() = runBlocking(Dispatchers.IO) {
+    @Test fun timeoutAfterSendingRetriesAutomaticallyWhenBackoffExpires() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
             val api = FakeOpenVikingApi().apply {
                 batchFailure = OpenVikingApiException(OpenVikingErrorCode.TIMEOUT, mayHaveReachedServer = true)
             }
             f.add()
-            f.coordinator.sync(f.settings, api)
+            assertEquals(OpenVikingSyncOutcome.WAITING, f.coordinator.sync(f.settings, api))
+            val retry = f.outbox.dao.activeOperations(f.connection).single()
+            assertEquals("RETRY", retry.state)
+            assertEquals("TIMEOUT", retry.errorCode)
+            assertEquals(retry.nextAttemptAt, f.outbox.dao.observeRetryAt(f.connection).first())
+            assertEquals("RETRY", f.outbox.dao.operationMessages(retry.id).single().state)
+            assertEquals(f.clock.get() + 60_000L, retry.nextAttemptAt)
             api.batchFailure = null
-            f.clock.addAndGet(3600000)
-            assertEquals(OpenVikingSyncOutcome.UNCERTAIN, f.coordinator.sync(f.settings, api, force = true))
+            f.clock.set(retry.nextAttemptAt - 1)
+            assertEquals(OpenVikingSyncOutcome.WAITING, f.coordinator.sync(f.settings, api))
             assertEquals(1, api.batches.get())
-            assertEquals(0, api.commits.get())
+            f.clock.incrementAndGet()
+            assertEquals(OpenVikingSyncOutcome.SYNCED, f.coordinator.sync(f.settings, api))
+            assertEquals(2, api.batches.get())
+            assertEquals("ACKNOWLEDGED", f.outbox.dao.operationMessages(retry.id).single().state)
+            assertNull(f.outbox.dao.observeRetryAt(f.connection).first())
+            assertNull(f.outbox.dao.syncState(f.connection)!!.lastError)
+        }
+    }
+
+    @Test fun cancellationPropagatesAfterSavingRetryAndReleasingLease() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            f.add()
+            val api = FakeOpenVikingApi()
+            val cancelling = object : OpenVikingSyncApi by api {
+                override fun addMessages(sessionId: String, request: BatchAddMessageRequest) {
+                    throw CancellationException("cancelled during upload")
+                }
+            }
+            try {
+                f.coordinator.sync(f.settings, cancelling)
+                fail("Cancellation must propagate")
+            } catch (_: CancellationException) { }
+            val retry = f.outbox.dao.activeOperations(f.connection).single()
+            assertEquals("RETRY", retry.state)
+            assertEquals("CANCELLED", retry.errorCode)
+            assertEquals("RETRY", f.outbox.dao.operationMessages(retry.id).single().state)
+            assertEquals(f.clock.get() + 60_000L, retry.nextAttemptAt)
+            assertEquals(0L, f.outbox.dao.syncState(f.connection)!!.leaseUntil)
+            f.coordinator.sync(f.settings, api, force = true)
+            assertEquals(1, api.uploaded.size)
+            assertEquals(1, api.commits.get())
         }
     }
 
@@ -166,6 +204,25 @@ class OpenVikingSyncCoordinatorTest {
             f.clock.addAndGet(50000)
             f.coordinator.sync(f.settings, api)
             assertEquals(2, api.commits.get())
+        }
+    }
+
+    @Test fun commitRetriesDoNotIncreaseTheFirstTaskPollDelay() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            val api = FakeOpenVikingApi().apply { taskStatus = "running" }
+            val timeout = object : OpenVikingSyncApi by api {
+                override fun commit(sessionId: String, request: CommitRequest): CommitResponse =
+                    throw OpenVikingApiException(OpenVikingErrorCode.TIMEOUT, mayHaveReachedServer = true)
+            }
+            f.add(priority = OpenVikingPriority.EXPLICIT)
+            f.coordinator.sync(f.settings, timeout)
+            f.clock.addAndGet(60_000)
+            f.coordinator.sync(f.settings, api)
+            assertEquals(0, f.outbox.dao.activeOperations(f.connection).single().attemptCount)
+            f.clock.addAndGet(10_000)
+            f.coordinator.sync(f.settings, api)
+            assertEquals(1, api.polls.get())
+            assertEquals(f.clock.get() + 30_000, f.outbox.dao.activeOperations(f.connection).single().nextAttemptAt)
         }
     }
 

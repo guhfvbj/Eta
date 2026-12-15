@@ -91,12 +91,12 @@ internal class OpenVikingValidationException(val field: String) : IllegalArgumen
 
 internal data class OpenVikingLocalStatus(
     val queued: Int = 0,
-    val uncertain: Int = 0,
     val extracting: Int = 0,
     val lastError: String? = null,
     val lastSuccessAt: Long = 0,
     val evictedCount: Long = 0,
+    val nextRetryAt: Long? = null,
 )
 
 internal fun openVikingHash(value: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    .digest(value.toByteArray(Charsets.UTF_8)).toHexString()

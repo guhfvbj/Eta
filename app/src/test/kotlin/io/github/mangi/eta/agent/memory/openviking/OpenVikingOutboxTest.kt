@@ -31,15 +31,55 @@ class OpenVikingOutboxTest {
         }
     }
 
-    @Test fun sendingOnCrashBecomesUncertainAndIsNeverReclaimed() = runBlocking(Dispatchers.IO) {
+    @Test fun repeatedCrashesBackOffTheSameBatchAndKeepItsRowsForRetry() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
             f.add()
-            f.outbox.claimBatch(f.outbox.dao.sessions(f.connection).single())
+            val dao = f.outbox.dao
+            val op = f.outbox.claimBatch(dao.sessions(f.connection).single())!!
+            assertTrue(f.outbox.acquireLease(f.connection, "recovery"))
             f.outbox.recoverSending(f.connection)
-            assertEquals("UNCERTAIN", f.outbox.dao.activeOperations(f.connection).single().state)
+            val first = dao.activeOperations(f.connection).single()
+            assertEquals("RETRY", first.state)
+            assertEquals("PROCESS_INTERRUPTED", first.errorCode)
+            assertEquals(f.clock.get() + 60_000L, first.nextAttemptAt)
+            assertEquals("RETRY", dao.operationMessages(op.id).single().state)
+            f.clock.set(first.nextAttemptAt)
+            f.outbox.retry(first)
+            f.outbox.recoverSending(f.connection)
+            val second = dao.activeOperations(f.connection).single()
+            assertEquals(op.id, second.id)
+            assertArrayEquals(op.requestCipher, second.requestCipher)
+            assertEquals(2, second.attemptCount)
+            assertEquals(f.clock.get() + 120_000L, second.nextAttemptAt)
+            assertEquals("RETRY", dao.operationMessages(op.id).single().state)
+        }
+    }
+
+    @Test fun legacyBatchAndAllItsRowsBecomeDueImmediatelyAndSyncInOrder() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            f.add("first")
+            f.add("second")
+            val dao = f.outbox.dao
+            val session = dao.sessions(f.connection).single()
+            dao.updateSession(session.copy(remoteCreated = true))
+            val op = f.outbox.claimBatch(session)!!
+            dao.updateOperation(op.copy(state = "UNCERTAIN", attemptCount = 2, nextAttemptAt = Long.MAX_VALUE))
+            dao.operationMessages(op.id).forEach { dao.updateOutbox(it.copy(state = "UNCERTAIN")) }
+            assertTrue(f.outbox.acquireLease(f.connection, "recovery"))
+            f.outbox.recoverSending(f.connection)
+            val retry = dao.activeOperations(f.connection).single()
+            assertEquals("RETRY", retry.state)
+            assertEquals(2, retry.attemptCount)
+            assertEquals(f.clock.get(), retry.nextAttemptAt)
+            assertEquals(listOf("RETRY", "RETRY"), dao.operationMessages(op.id).map { it.state })
+            f.outbox.releaseLease(f.connection, "recovery")
+
+            f.add("third")
             val api = FakeOpenVikingApi()
-            assertEquals(OpenVikingSyncOutcome.UNCERTAIN, f.coordinator.sync(f.settings, api, force = true))
-            assertEquals(0, api.creates.get() + api.batches.get() + api.commits.get())
+            assertEquals(OpenVikingSyncOutcome.SYNCED, f.coordinator.sync(f.settings, api))
+            assertEquals(listOf("first", "second", "third"), api.uploaded.map { it.turnId })
+            assertTrue(dao.activeOperations(f.connection).isEmpty())
+            assertEquals(0L, dao.queuedBytes(f.connection))
         }
     }
 
@@ -107,14 +147,35 @@ class OpenVikingOutboxTest {
         }
     }
 
+    @Test fun quotaEvictsOnlyEnoughWholeTurnsAndRollsBackIfSpaceStillRunsOut() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication(), quota = 1_000).use { f ->
+            f.add("old", "x".repeat(200))
+            f.clock.incrementAndGet()
+            f.add("new", "y".repeat(200))
+            f.add("keep", "z".repeat(400), priority = OpenVikingPriority.EXPLICIT)
+            val dao = f.outbox.dao
+            val session = dao.sessions(f.connection).single()
+            assertEquals(listOf("new", "keep"), dao.pending(session.id).map { it.turnId })
+            assertEquals(1L, dao.syncState(f.connection)!!.evictedCount)
+            val before = dao.queuedBytes(f.connection)
+            try {
+                f.add("overflow", "a".repeat(600))
+                fail("The explicit turn must survive quota pressure")
+            } catch (_: OpenVikingQueueFull) { }
+            assertEquals(before, dao.queuedBytes(f.connection))
+            assertEquals(listOf("new", "keep"), dao.pending(session.id).map { it.turnId })
+            assertEquals(1L, dao.syncState(f.connection)!!.evictedCount)
+        }
+    }
+
     @Test fun batchesRespectTheSerializedByteLimitAndKeepTheRemainingMessagesQueued() = runBlocking(Dispatchers.IO) {
         OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
-            repeat(7) { f.add("large-$it", "x".repeat(12 * 1024)) }
+            repeat(7) { f.add("large-$it", "中\n\"".repeat(1_720)) }
             val session = f.outbox.dao.sessions(f.connection).single()
             val operation = f.outbox.claimBatch(session)!!
             val request = f.outbox.request<BatchAddMessageRequest>(operation)
             val json = Json { encodeDefaults = true; explicitNulls = false }
-            assertTrue(request.messages.size in 1..20)
+            assertEquals(5, request.messages.size)
             assertTrue(json.encodeToString(request).toByteArray(Charsets.UTF_8).size <= 64 * 1024)
             assertEquals(7 - request.messages.size, f.outbox.dao.pending(session.id).size)
         }

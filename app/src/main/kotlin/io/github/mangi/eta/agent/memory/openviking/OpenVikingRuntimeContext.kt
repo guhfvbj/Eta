@@ -68,7 +68,13 @@ internal class OpenVikingRuntimeContext(
                 ?.let { advance(it.compactionEpochId) }
             val epoch = cache.epoch(connection, scope)
             val deadline = openVikingDeadline(settings.foregroundDeadlineMs)
-            initial = id?.takeUnless { it == skipRecallMessageId }?.let { startTurn(epoch, it, text, deadline) }
+            initial = id?.takeIf { it.isNotBlank() && it != skipRecallMessageId }?.let {
+                val frozen = cache.frozen(connection, scope, it, epoch)
+                if (frozen == null) startTurn(epoch, it, text, deadline) else {
+                    resolved[epoch to it] = frozen
+                    null
+                }
+            }
             if (settings.soulPromptEnabled) systemPrompt(epoch, deadline) else OpenVikingOpening.SystemPrompt()
         }
     }
@@ -86,16 +92,19 @@ internal class OpenVikingRuntimeContext(
                 }
             }
         }
-        suspend fun resolve(file: OpenVikingOpening.PromptFile): String =
-            pinned[file] ?: cached[file] ?: pending[file]?.let { read ->
-                await(read, deadline, file.kind)?.also { cache.putValue(connection, file.kind, file.cacheKey, it, TTL) }
-            }.orEmpty()
-        val prompt = OpenVikingOpening.SystemPrompt(
-            soul = resolve(OpenVikingOpening.PromptFile.SOUL),
-            identity = resolve(OpenVikingOpening.PromptFile.IDENTITY),
-        )
+        val fetched = pending.mapValues { (file, read) -> await(read, deadline, file.kind) }
+        if (closed || (pending.isNotEmpty() && !stillEnabled())) return OpenVikingOpening.SystemPrompt()
+        for ((file, text) in fetched) {
+            if (text != null) cache.putValue(connection, file.kind, file.cacheKey, text, TTL)
+        }
+        fun resolve(file: OpenVikingOpening.PromptFile) = pinned[file] ?: cached[file] ?: fetched[file]
+        val soul = resolve(OpenVikingOpening.PromptFile.SOUL)
+        val identity = resolve(OpenVikingOpening.PromptFile.IDENTITY)
+        val prompt = if (pinned.values.all { it != null }) {
+            OpenVikingOpening.SystemPrompt(soul.orEmpty(), identity.orEmpty())
+        } else cache.pinSystemPrompt(connection, scope, epoch, soul, identity)
         if (prompt.soul.isNotBlank() || prompt.identity.isNotBlank()) hasInjected = true
-        return if (pinned.values.all { it != null }) prompt else cache.pinSystemPrompt(connection, scope, epoch, prompt)
+        return prompt
     }
 
     fun systemPromptAfterCompaction(): OpenVikingOpening.SystemPrompt? = guarded("persona", null) {
@@ -124,6 +133,11 @@ internal class OpenVikingRuntimeContext(
                     (it as? AgentMessage.Assistant)?.summaryMeta?.epochId?.takeIf(String::isNotBlank)
                 }?.let { advance(it) }
                 val epoch = cache.epoch(connection, scope)
+                val missing = users.map { (messages[it] as AgentMessage.User).messageId }
+                    .filter { it.isNotBlank() && (epoch to it) !in resolved }
+                for ((id, text) in cache.frozenMessages(connection, scope, missing, epoch)) {
+                    resolved[epoch to id] = text
+                }
                 for (index in users) {
                     val user = messages[index] as AgentMessage.User
                     val id = user.messageId
@@ -131,12 +145,11 @@ internal class OpenVikingRuntimeContext(
                     // Reuse pins from history, but never initiate recall for historical or synthetic turns.
                     val current = index == users.lastOrNull() && id != skipRecallMessageId &&
                         (id == initialId || id in userInputs)
-                    val block = if (id.isBlank()) "" else resolved[key]
-                        ?: cache.frozen(connection, scope, id, epoch)
-                        ?: if (current) freezeTurn(epoch, id, userInputs[id] ?: user.plainText()) else ""
-                    if (block.isNotBlank() || current) resolved[key] = block
+                    val block = resolved[key] ?: if (current && id.isNotBlank()) {
+                        freezeTurn(epoch, id, userInputs[id] ?: user.plainText()).also { resolved[key] = it }
+                    } else ""
                     if (block.isNotBlank()) hasInjected = true
-                    messages[index] = OpenVikingContextProjection.attach(user, block)
+                    if (user.openVikingContext != block) messages[index] = OpenVikingContextProjection.attach(user, block)
                 }
             }
         }
@@ -145,13 +158,14 @@ internal class OpenVikingRuntimeContext(
     private val includeSkills get() = "ov_read" in toolNames || "ov_search" in toolNames
     private val openingKey get() = "${settings.actorPeer}:${settings.profileMaxTokens}:$includeSkills:${"ov_list" in toolNames}:${"ov_read" in toolNames}:${"ov_search" in toolNames}"
 
-    private suspend fun startTurn(epoch: Int, id: String, text: String, deadline: Long): PendingTurn? {
-        if (cache.frozen(connection, scope, id, epoch) != null) return null
+    private suspend fun startTurn(epoch: Int, id: String, text: String, deadline: Long): PendingTurn {
         val window = cache.window(connection, scope, epoch)
-        val query = OpenVikingRecallService.queryForRecall(text, credential)
         val budget = minOf(settings.recallMaxTokens, OpenVikingRecallService.WINDOW_MAX_TOKENS - window.spent)
         val overhead = estimateOpenVikingTokens(OpenVikingRecallService.provenance("ov_read" in toolNames) + "\n") + 4
-        val pendingRecall = if (id !in recalls && settings.autoRecall && query.isNotEmpty() && budget - overhead >= 64) {
+        val query = if (id !in recalls && settings.autoRecall && budget - overhead >= 64) {
+            OpenVikingRecallService.queryForRecall(text, credential)
+        } else ""
+        val pendingRecall = if (query.isNotEmpty()) {
             val remote = db.openVikingDao().scopedSession(connection, openVikingHash(scope), epoch)
                 ?.takeIf { it.remoteCreated }?.remoteSessionId
             val request = OpenVikingRecallService.request(settings, query, remote).copy(
@@ -176,7 +190,6 @@ internal class OpenVikingRuntimeContext(
             cache.frozen(connection, scope, id, epoch)?.let { return@withLock it }
             val pending = initial?.takeIf { it.id == id && it.epoch == epoch }
                 ?: startTurn(epoch, id, query, openVikingDeadline(settings.foregroundDeadlineMs))
-                ?: return@withLock cache.frozen(connection, scope, id, epoch).orEmpty()
             if (initial === pending) initial = null
             val listHint = when {
                 "ov_list" in toolNames && "ov_read" in toolNames -> "use ov_list or ov_read"
@@ -209,13 +222,11 @@ internal class OpenVikingRuntimeContext(
 
     private suspend fun historyHint(epoch: Int): String {
         if (epoch == 0 || !settings.autoCapture || !toolNames.containsAll(listOf("ov_grep", "ov_read"))) return ""
-        val sessions = db.openVikingDao().sessions(connection).filter {
-            it.localScopeKey == openVikingHash(scope) && it.contextEpoch < epoch && it.remoteCreated && it.ackedSeq > 0
-        }.sortedByDescending { it.contextEpoch }.take(5)
+        val sessions = db.openVikingDao().previousRemoteSessions(connection, openVikingHash(scope), epoch)
         if (sessions.isEmpty()) return ""
         return buildString {
             appendLine("Earlier turns in this conversation are available in these OpenViking sessions:")
-            sessions.forEach { appendLine("- viking://~/sessions/${it.remoteSessionId}/") }
+            sessions.forEach { appendLine("- viking://~/sessions/$it/") }
             append("Use ov_grep to find lines in messages.jsonl and history/archive_NNN/messages.jsonl. Use ov_read with offset and limit for nearby lines.")
         }
     }

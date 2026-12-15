@@ -39,12 +39,12 @@ internal class OpenVikingOutboxRepository(
         val encoded = json.encodeToString(message).toByteArray(Charsets.UTF_8)
         require(encoded.size <= 16 * 1024) { "OpenViking message too large" }
         val scope = openVikingHash(localScopeKey)
-        if (dao.scopedSession(connectionId, scope, epoch) == null) {
+        val session = dao.scopedSession(connectionId, scope, epoch) ?: run {
             // A local reset must never accidentally reuse an old remote session / sequence range.
             val id = "eta-${UUID.randomUUID()}"
             dao.insertSession(OpenVikingSessionEntity(id, connectionId, scope, epoch, id))
+            checkNotNull(dao.scopedSession(connectionId, scope, epoch))
         }
-        val session = checkNotNull(dao.scopedSession(connectionId, scope, epoch))
         val sessionId = session.id
         val source = openVikingHash(sourceMessageKey)
         if (dao.source(sessionId, source, captureVersion) != null) return@withTransaction false
@@ -52,15 +52,8 @@ internal class OpenVikingOutboxRepository(
         val encrypted = cipher.encrypt(encoded, aad(connectionId, "outbox", id))
         if (encrypted.size.toLong() > quotaBytes) throw OpenVikingQueueFull()
         ensureState(connectionId)
-        for (turn in dao.evictableTurns(connectionId)) {
-            // Never evict the earlier half of the turn that is currently being extended.
-            if (turn.sessionId == sessionId && turn.turnId == turnId) continue
-            if (turn.expiresAt > now() && dao.queuedBytes(connectionId) + encrypted.size <= quotaBytes) continue
-            val removed = dao.deleteAutoTurn(turn.sessionId, turn.turnId)
-            val state = checkNotNull(dao.syncState(connectionId))
-            dao.updateSyncState(state.copy(evictedCount = state.evictedCount + removed))
-        }
-        if (dao.queuedBytes(connectionId) + encrypted.size > quotaBytes) throw OpenVikingQueueFull()
+        val excess = dao.queuedBytes(connectionId) + encrypted.size - quotaBytes
+        pruneTurns(connectionId, excess, sessionId, turnId)
         dao.insertOutbox(OpenVikingOutboxEntity(
             id, sessionId, connectionId, source, captureVersion, session.nextSeq,
             turnId, encrypted, tokenEstimate, encrypted.size, priority.value,
@@ -72,6 +65,25 @@ internal class OpenVikingOutboxRepository(
 
     private suspend fun ensureState(connection: String) {
         dao.insertSyncState(OpenVikingSyncStateEntity(connection))
+    }
+
+    // The surrounding transaction keeps byte totals stable and rolls back all evictions on overflow.
+    private suspend fun pruneTurns(connection: String, excess: Long = 0, sessionId: String? = null, turnId: String? = null) {
+        val cutoff = now()
+        if (excess <= 0 && !dao.hasExpiredAuto(connection, cutoff)) return
+        var remaining = excess
+        var removed = 0L
+        for (turn in dao.evictableTurns(connection, if (excess > 0) Long.MAX_VALUE else cutoff)) {
+            if (turn.sessionId == sessionId && turn.turnId == turnId) continue
+            if (remaining <= 0 && turn.expiresAt > cutoff) continue
+            removed += dao.deleteAutoTurn(turn.sessionId, turn.turnId)
+            remaining -= turn.bytes
+        }
+        if (remaining > 0) throw OpenVikingQueueFull()
+        if (removed > 0) {
+            val state = checkNotNull(dao.syncState(connection))
+            dao.updateSyncState(state.copy(evictedCount = state.evictedCount + removed))
+        }
     }
 
     suspend fun acquireLease(connection: String, owner: String): Boolean = database.withTransaction {
@@ -96,27 +108,27 @@ internal class OpenVikingOutboxRepository(
 
     /** Call only while holding the durable lease: a prior process may have sent any SENDING request. */
     suspend fun recoverSending(connection: String) = database.withTransaction {
-        dao.activeOperations(connection).filter { it.state == "SENDING" || it.state == "UNCERTAIN" && it.kind == "CREATE" }.forEach { op ->
-            // A client-assigned session ID makes CREATE safe to replay, even after a crash.
-            val next = if (op.kind == "CREATE") "RETRY" else "UNCERTAIN"
-            dao.updateOperation(op.copy(state = next, errorCode = "PROCESS_INTERRUPTED", nextAttemptAt = now()))
-            dao.operationMessages(op.id).forEach { dao.updateOutbox(it.copy(state = next)) }
+        for (op in dao.activeOperations(connection)) {
+            when (op.state) {
+                "SENDING" -> scheduleRetry(op, "PROCESS_INTERRUPTED")
+                // Older versions stopped retrying these writes. Make them due on this pass.
+                "UNCERTAIN" -> scheduleRetry(op, op.errorCode, immediate = true)
+            }
         }
-        for (turn in dao.evictableTurns(connection).filter { it.expiresAt <= now() }) {
-            val removed = dao.deleteAutoTurn(turn.sessionId, turn.turnId)
-            val state = checkNotNull(dao.syncState(connection))
-            dao.updateSyncState(state.copy(evictedCount = state.evictedCount + removed))
-        }
+        pruneTurns(connection)
     }
 
     suspend fun claimBatch(session: OpenVikingSessionEntity): OpenVikingOperationEntity? = database.withTransaction {
         val messages = mutableListOf<AddMessageRequest>()
         val selected = mutableListOf<OpenVikingOutboxEntity>()
+        var bytes = json.encodeToString(BatchAddMessageRequest(emptyList())).toByteArray(Charsets.UTF_8).size
         for (row in dao.pending(session.id)) {
             val text = cipher.decrypt(row.payloadCipher, aad(row.connectionId, "outbox", row.id)).toString(Charsets.UTF_8)
             val message = json.decodeFromString<AddMessageRequest>(text)
-            val candidate = BatchAddMessageRequest(messages + message)
-            if (json.encodeToString(candidate).toByteArray(Charsets.UTF_8).size > 64 * 1024) break
+            // Compact JSON inserts one comma between messages. Count each UTF-8 payload once.
+            bytes += json.encodeToString(message).toByteArray(Charsets.UTF_8).size
+            if (messages.isNotEmpty()) bytes++ // comma
+            if (bytes > 64 * 1024) break
             messages += message
             selected += row
         }
@@ -187,22 +199,30 @@ internal class OpenVikingOutboxRepository(
             }
         }
         dao.updateOperation(operation.copy(state = if (taskId != null) "POLLING" else if (archived) "ACKNOWLEDGED" else "SKIPPED",
-            requestCipher = byteArrayOf(), taskId = taskId, nextAttemptAt = if (taskId == null) 0 else now() + 10000))
+            requestCipher = byteArrayOf(), taskId = taskId,
+            attemptCount = if (taskId != null) 0 else operation.attemptCount,
+            nextAttemptAt = when {
+                taskId != null -> now() + 10_000L
+                !archived -> now() + 5 * 60_000L // A skipped commit has no task and leaves the archive watermark intact.
+                else -> 0L
+            }))
         val state = checkNotNull(dao.syncState(operation.connectionId))
         dao.updateSyncState(state.copy(lastSuccessAt = now(), lastError = null))
     }
 
-    suspend fun fail(operation: OpenVikingOperationEntity, failure: OpenVikingApiException) = database.withTransaction {
-        val uncertain = failure.mayHaveReachedServer && operation.kind != "CREATE"
-        val attempt = operation.attemptCount + 1
-        val backoff = (30000L shl attempt.coerceAtMost(7)).coerceAtMost(3600000L)
-        dao.updateOperation(operation.copy(state = if (uncertain) "UNCERTAIN" else "RETRY",
-            errorCode = failure.code.name, attemptCount = attempt, nextAttemptAt = now() + backoff))
+    private suspend fun scheduleRetry(operation: OpenVikingOperationEntity, errorCode: String?, immediate: Boolean = false) {
+        val attempt = if (immediate) operation.attemptCount else operation.attemptCount + 1
+        val backoff = if (immediate) 0L else (30_000L shl attempt.coerceAtMost(7)).coerceAtMost(3_600_000L)
+        dao.updateOperation(operation.copy(state = "RETRY", errorCode = errorCode,
+            attemptCount = attempt, nextAttemptAt = now() + backoff))
+        // Keep the original encrypted batch and its rows together, outside the evictable PENDING queue.
         dao.operationMessages(operation.id).forEach {
-            // The persisted operation owns these messages until its retry is resolved. Keeping
-            // them out of PENDING prevents quota eviction or a second claim from orphaning it.
-            dao.updateOutbox(it.copy(state = if (uncertain) "UNCERTAIN" else "RETRY"))
+            dao.updateOutbox(it.copy(state = "RETRY"))
         }
+    }
+
+    suspend fun fail(operation: OpenVikingOperationEntity, failure: OpenVikingApiException) = database.withTransaction {
+        scheduleRetry(operation, failure.code.name)
         val state = checkNotNull(dao.syncState(operation.connectionId))
         dao.updateSyncState(state.copy(lastError = failure.code.name,
             pausedReason = when {

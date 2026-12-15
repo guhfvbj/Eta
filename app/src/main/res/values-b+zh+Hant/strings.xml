@@ -1664,15 +1664,14 @@
     <string name="openviking_status_disabled">尚未啟用</string>
     <string name="openviking_status_parent_disabled">已暫停：記憶總開關已關閉</string>
     <string name="openviking_status_unconfigured">待設定或重新填寫金鑰</string>
-    <string name="openviking_status_uncertain">%1$d 項操作送達狀態待核對</string>
+    <string name="openviking_status_retry">%1$s 起自動重試</string>
     <string name="openviking_status_error">同步暫停或失敗：%1$s</string>
     <string name="openviking_status_extracting">已封存，正在擷取記憶</string>
     <string name="openviking_status_queued">待同步 %1$d 則訊息</string>
     <string name="openviking_status_ready">已啟用，最近同步成功</string>
     <string name="openviking_status_configured">已設定，等待連線測試或同步</string>
-    <string name="openviking_sync_counts">待同步 %1$d · 待核對 %2$d · 已淘汰 %3$d</string>
+    <string name="openviking_sync_counts">待同步 %1$d · 已淘汰 %2$d</string>
     <string name="openviking_last_sync">最近同步成功：%1$s</string>
-    <string name="openviking_uncertain_help">請求可能已到達伺服器，不會自動重送。請先核對伺服器，再決定是否清除本機送達紀錄。</string>
     <string name="openviking_error_auth">驗證失敗，請檢查金鑰</string>
     <string name="openviking_error_tls">TLS 憑證驗證失敗</string>
     <string name="openviking_error_timeout">請求逾時</string>

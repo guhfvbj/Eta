@@ -13,12 +13,13 @@ import io.github.mangi.eta.agent.model.provider.openai.OpenAiRequestMessages
 import io.github.mangi.eta.agent.model.provider.openai.ResponsesRequestBuilder
 import android.app.Application
 import androidx.room.Room
+import io.github.mangi.eta.data.db.OpenVikingSessionEntity
 import io.github.mangi.eta.data.model.ReasoningEffort
+import io.github.mangi.eta.data.model.openVikingHash
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -117,7 +118,7 @@ class OpenVikingContextProjectionTest {
             assertEquals(frozen, cache.freeze("connection", "conversation", "message", 0, frozen))
             assertEquals(frozen, cache.freeze("connection", "conversation", "message", 0, "different"))
             cache.freeze("connection", "conversation", "empty", 0, "")
-            val row = db.openVikingDao().injection("connection", io.github.mangi.eta.data.model.openVikingHash("conversation"), "message", 0)!!
+            val row = db.openVikingDao().injection("connection", openVikingHash("conversation"), "message", 0)!!
             assertFalse(row.payloadCipher!!.toString(Charsets.UTF_8).contains("private memory"))
             db.close()
             db = Room.databaseBuilder(context, EtaDatabase::class.java, name).build()
@@ -129,6 +130,43 @@ class OpenVikingContextProjectionTest {
             restarted.putValue("connection", "opening", "key", "profile")
             assertEquals("profile", OpenVikingContextCache(db, cipher).value("connection", "opening", "key"))
         } finally { db.close(); context.deleteDatabase(name) }
+    }
+
+    @Test fun historyIncludesOnlyFiveEarlierUploadedSessionsFromTheSameConnectionAndScope() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            val dao = f.outbox.dao
+            val scope = openVikingHash("scope")
+            suspend fun insert(id: String, epoch: Int, connection: String = f.connection, key: String = scope,
+                created: Boolean = true, acked: Long = 1) {
+                dao.insertSession(OpenVikingSessionEntity(id, connection, key, epoch, "remote-$id",
+                    remoteCreated = created, ackedSeq = acked))
+            }
+            for (epoch in 0..5) insert("s$epoch", epoch)
+            insert("other-connection", 6, connection = "other")
+            insert("other-scope", 6, key = openVikingHash("other"))
+            insert("local", 6, created = false)
+            insert("empty", 7, acked = 0)
+            insert("current", 8)
+            assertEquals((5 downTo 1).map { "remote-s$it" }, dao.previousRemoteSessions(f.connection, scope, 8))
+        }
+    }
+
+    @Test fun batchedPinsKeepEmptyAndMissingDistinctAndUseTheOriginalCipherBinding() = runBlocking(Dispatchers.IO) {
+        OpenVikingTestFixture(RuntimeEnvironment.getApplication()).use { f ->
+            val cache = OpenVikingContextCache(f.database, f.cipher)
+            val ids = (1..70).map { "id-$it" }
+            cache.freeze(f.connection, "scope", ids.first(), 0, "first")
+            cache.freeze(f.connection, "scope", ids[32], 0, "")
+            cache.freeze(f.connection, "scope", ids.last(), 0, "last")
+            cache.freeze(f.connection, "other", ids[1], 0, "other conversation")
+            cache.freeze(f.connection, "scope", ids[2], 1, "later epoch")
+            val found = cache.frozenMessages(f.connection, "scope", ids + ids.first(), 0)
+            assertEquals(mapOf(ids.first() to "first", ids[32] to "", ids.last() to "last"), found)
+            val key = openVikingHash("scope")
+            val row = f.outbox.dao.injection(f.connection, key, ids.first(), 0)!!
+            val aad = "${f.connection}:injections:$key:${ids.first()}:0:v1"
+            assertEquals("first", f.cipher.decrypt(row.payloadCipher!!, aad).toString(Charsets.UTF_8))
+        }
     }
 
     @Test fun profileCacheExpiresAndCjkBudgetNeverExpandsBeyondTheConfiguredLimit() = runBlocking(Dispatchers.IO) {

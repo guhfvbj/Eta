@@ -38,6 +38,15 @@ class OpenVikingHttpClientTest {
         OpenVikingHttpClient(base, "fixture-key", timeoutMs = timeout, cancellation = cancellation,
             maxResponseBytes = cap, mutationTimeoutMs = timeout, allowLoopbackHttpForTests = true)
 
+    @Test fun listingAcceptsWrappedArraysAndTheirPaginationFlag() {
+        for (key in listOf("entries", "items", "files")) {
+            handler.set { reply(it, 200, """{"status":"ok","result":{"$key":[{"name":"fact.md"}],"has_more":true}}""") }
+            val page = client().listPage("viking://~/memories", false, "agent", 256, 10)
+            assertTrue(page.hasMore)
+            assertEquals("fact.md", page.items().single().jsonObject.getValue("name").jsonPrimitive.content)
+        }
+    }
+
     @Test fun contextModeHasNoListOnlyFieldsAndUsesAuthenticatedActor() {
         var body = ""
         handler.set { e ->
@@ -191,7 +200,7 @@ class OpenVikingHttpClientTest {
         assertEquals("false", posts[2].getValue("memory_policy").jsonObject.getValue("working_memory").jsonObject.getValue("enabled").jsonPrimitive.content)
     }
 
-    @Test fun cancellationDuringMutationIsAmbiguousAndNeverSafeToBlindlyReplay() {
+    @Test fun cancellationDuringMutationReportsPossibleDelivery() {
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
         val worker = Executors.newSingleThreadExecutor()
