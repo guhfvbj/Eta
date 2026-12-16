@@ -2,6 +2,8 @@ package io.github.mangi.eta.agent.terminal.linux
 
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.terminal.LinuxExecutionBackend
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+@Category(PosixIntegrationTest::class)
 class DebianEnvironmentInstallerTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()

@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.provider.openai
 
+import io.github.mangi.eta.agent.prompt.AgentRequestSnapshot
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.model.AgentMessage
 import io.github.mangi.eta.agent.model.AgentToolDefinition
@@ -54,6 +55,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         runController: AgentRunController,
         onEvent: (ProviderEvent) -> Unit,
     ): ProviderResponse {
+        AgentRequestSnapshot.capture(request)
         val config = request.effectiveConfig
         require(config.openAiEndpointMode == OpenAiEndpointMode.CHAT_COMPLETIONS) {
             AppStrings.get(R.string.provider_err_not_chat_completions_api, "当前 Provider 未配置为 Chat Completions API")
@@ -75,6 +77,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             .build()
 
         val requestJson = buildRequestJson(config, request.messages, request.effectiveTools, request.purpose).apply {
+            request.capOutputTokens(this, "max_completion_tokens", "max_tokens")
             if (request.purpose == ProviderRequestPurpose.COMPACTION) {
                 if (optJSONArray("tools")?.length()?.let { it > 0 } == true) {
                     put("tool_choice", "none")

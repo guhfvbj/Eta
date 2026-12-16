@@ -80,7 +80,11 @@ internal object ProotCommandBuilder {
     }
 
     internal fun permittedSharedSource(path: String, publicStorageGranted: Boolean): Boolean {
-        val canonical = File(path).canonicalPath
+        // Resolve dot segments and symlinks before comparing Android storage roots.
+        val resolved = File(path).canonicalPath
+        val canonical = if (File.separatorChar == '\\') {
+            resolved.replace('\\', '/').replace(Regex("^[A-Za-z]:"), "")
+        } else resolved
         val publicPath = canonical == "/sdcard" || canonical.startsWith("/sdcard/") ||
             canonical == "/storage" || canonical.startsWith("/storage/") ||
             canonical == "/mnt/media_rw" || canonical.startsWith("/mnt/media_rw/") ||

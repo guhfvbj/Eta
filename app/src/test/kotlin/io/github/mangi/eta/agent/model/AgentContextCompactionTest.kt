@@ -65,8 +65,9 @@ class AgentContextCompactionTest {
     )
 
     @Test
-    fun largeHistoryWithoutUsageDoesNotTriggerCompaction() {
+    fun largeResumedHistoryCompactsBeforeItsFirstRequestWithoutUsage() {
         val original = "历史事实".repeat(40_000)
+        var summaries = 0
         var requests = 0
         val result = AgentModelClient.complete(
             config,
@@ -74,14 +75,19 @@ class AgentContextCompactionTest {
             AgentModelClient.ToolExecutor { error("不应执行工具") },
             history = listOf(AgentModelClient.ConversationMessage("assistant", original)),
             provider = provider { request, _ ->
-                requests++
-                assertEquals(ProviderRequestPurpose.CHAT, request.purpose)
-                assertTrue(request.messages.toString().contains(original))
-                response("完成")
+                if (request.purpose == ProviderRequestPurpose.COMPACTION) {
+                    summaries++
+                    response("保留此前事实。")
+                } else {
+                    requests++
+                    assertTrue(summaries > 0)
+                    assertFalse(request.messages.toString().contains(original))
+                    response("完成")
+                }
             },
         )
         assertEquals(1, requests)
-        assertNull(result.contextSnapshot)
+        assertNotNull(result.contextSnapshot!!.lastContextTokens)
     }
 
     @Test
@@ -137,7 +143,8 @@ class AgentContextCompactionTest {
         assertEquals(listOf("完成最新请求"), result.transcript.map { it.content })
         val snapshot = checkNotNull(result.contextSnapshot)
         assertTrue(snapshot.messages.any { it.contextSummary })
-        assertEquals("最新请求必须保留", snapshot.messages.last().content)
+        assertEquals("完成最新请求", snapshot.messages.last().content)
+        assertTrue(snapshot.messages.any { it.role == "user" && it.content == "最新请求必须保留" })
         assertEquals(9, snapshot.consumedUserTurns)
         assertTrue(events.filterIsInstance<AgentEvent.ContextCompaction>().any { it.phase == "completed" })
         assertTrue(snapshots.all { AgentContextSnapshot.decode(it.encode()) == it })
@@ -306,7 +313,7 @@ class AgentContextCompactionTest {
         messages += AgentMessage.userText("已完成的工具任务")
         val assistant = AgentMessage.Assistant(
             blocks = listOf(
-                AgentAssistantBlock.Thinking(thinking = "", signature = "STALE_SIGNATURE"),
+                AgentAssistantBlock.Thinking(thinking = "保留普通推理文本", signature = "STALE_SIGNATURE"),
                 AgentAssistantBlock.Text(text = "读取中"),
                 AgentAssistantBlock.ToolCall(id = "toolu_old", name = "device_info", argumentsJson = "{}"),
             ),
@@ -326,8 +333,10 @@ class AgentContextCompactionTest {
         ).compact(messages, 1)
 
         assertFalse(compacted.toString().contains("STALE_SIGNATURE"))
+        assertTrue(compacted.toString().contains("保留普通推理文本"))
         assertTrue(compacted.toString().contains("新的问题"))
-        assertFalse(compacted.toString().contains("toolu_old"))
+        assertTrue(compacted.toString().contains("toolu_old"))
+        assertTrue(compacted.filterIsInstance<AgentMessage.Assistant>().all { it.replayState == null })
     }
 
     @Test
@@ -356,32 +365,39 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun explicitOverflowFailsWithoutCompactionOrReplay() {
+    fun explicitOverflowCompactsAndRetriesWithoutFailedAttemptReasoning() {
         var normalRequests = 0
         var summaryRequests = 0
-        val failure = assertThrows(AgentModelExecutionException::class.java) {
-            AgentModelClient.complete(
-                config,
-                "继续",
-                AgentModelClient.ToolExecutor { error("不应执行工具") },
-                history = history(),
-                provider = provider { request, emit ->
-                    if (request.purpose == ProviderRequestPurpose.COMPACTION) {
-                        summaryRequests++
-                        response("之前的任务已完成。")
-                    } else if (normalRequests++ == 0) {
-                        emit(ProviderEvent.BlockDelta(AssistantBlockKind.THINKING, 0, "失败思考"))
-                        throw AgentModelFailure("CONTEXT_OVERFLOW", false, "fixture")
-                    } else {
-                        response("完成")
-                    }
-                },
-            )
-        }
-        assertEquals("CONTEXT_OVERFLOW", (failure.cause as AgentModelFailure).code)
-        assertEquals(1, normalRequests)
-        assertEquals(0, summaryRequests)
-        assertTrue(failure.transcript.isEmpty())
+        val result = AgentModelClient.complete(
+            config,
+            "继续",
+            AgentModelClient.ToolExecutor { error("不应执行工具") },
+            history = history(),
+            initialTokenBaseline = AgentContextTokenBaseline(
+                1_000,
+                history().size,
+                AgentTokenEstimator.fingerprint(history()),
+                0,
+                AgentTokenEstimator.modelKey(config),
+                compactionCooldownRemaining = 64,
+            ),
+            provider = provider { request, emit ->
+                if (request.purpose == ProviderRequestPurpose.COMPACTION) {
+                    summaryRequests++
+                    response("之前的任务已完成。")
+                } else if (normalRequests++ == 0) {
+                    emit(ProviderEvent.BlockDelta(AssistantBlockKind.THINKING, 0, "失败思考"))
+                    throw AgentModelFailure("CONTEXT_OVERFLOW", false, "fixture")
+                } else {
+                    response("完成")
+                }
+            },
+        )
+        assertEquals("完成", result.content)
+        assertEquals(2, normalRequests)
+        assertEquals(1, summaryRequests)
+        assertEquals("", result.reasoningContent)
+        assertEquals(listOf("完成"), result.transcript.map { it.content })
     }
 
     @Test
@@ -419,8 +435,13 @@ class AgentContextCompactionTest {
             AgentRunController(),
         ).compact(typedHistory(), 1)
         assertEquals(1, requests)
-        for (turn in 1..4) assertTrue(seen.any { it.contains("问题 $turn") })
-        assertTrue(result.toString().contains("问题 6"))
+        for (turn in 1..2) assertTrue(seen.any { it.contains("问题 $turn") })
+        for (turn in 3..5) {
+            assertFalse(seen.any { it.contains("问题 $turn") })
+        }
+        for (turn in 3..6) {
+            assertTrue(result.toString().contains("问题 $turn"))
+        }
     }
 
     @Test
@@ -454,7 +475,7 @@ class AgentContextCompactionTest {
         val history = (1..4).flatMap { turn ->
             listOf(
                 AgentModelClient.ConversationMessage("user", "历史任务 $turn"),
-                AgentModelClient.ConversationMessage("assistant", "历史响应 $turn ".repeat(1500)),
+                AgentModelClient.ConversationMessage("assistant", "历史响应 $turn ".repeat(1_000)),
             )
         }
         val events = mutableListOf<AgentEvent>()
@@ -510,6 +531,17 @@ class AgentContextCompactionTest {
             provider = provider,
             sessionId = "stable-conv-session",
             assistantScreenContext = "PRIVATE_AUTOMATIC_SCREEN_CONTENT",
+            additionalTools = JSONArray().put(AgentConversationToolCatalog.schema()),
+            toolFilter = { tools ->
+                JSONArray(
+                    (0 until tools.length()).map(tools::getJSONObject).filter {
+                        it.getJSONObject("function").getString("name") in setOf(
+                            "get_current_context",
+                            AgentConversationToolCatalog.READ_HISTORY,
+                        )
+                    },
+                )
+            },
             onEvent = events::add,
         )
 

@@ -61,6 +61,28 @@ internal interface SubagentSessionDao : ChunkedTextDao {
         )
     }
 
+    // Keep optional prefix metadata under the existing owner. A small value (or a
+    // standard chunk reference) is stored separately so the transcript stays a JSON list.
+    @Transaction
+    suspend fun upsertWithRuntime(entity: SubagentSessionEntity, runtime: String) {
+        upsert(entity)
+        val table = SubagentSessionEntity.TABLE_NAME
+        val stored = storeText(table, entity.id, "runtime_chunks", runtime)
+        insertTextChunk(AgentTextChunkEntity(table, entity.id, "runtime_state_json", 0, stored))
+    }
+
+    @Transaction
+    suspend fun findWithRuntime(sessionScopeKey: String, subagentId: String): Pair<SubagentSessionEntity, String?>? {
+        val entity = findSession(sessionScopeKey, subagentId) ?: return null
+        val table = SubagentSessionEntity.TABLE_NAME
+        val stored = textChunks(table, entity.id, "runtime_state_json", 1, 0).firstOrNull()
+        val runtime = stored?.let {
+            // Corrupt or obsolete cache metadata must never prevent a transcript from resuming.
+            runCatching { restoreText(table, entity.id, "runtime_chunks", it.content) }.getOrNull()
+        }
+        return entity to runtime
+    }
+
     @Transaction
     suspend fun findSession(sessionScopeKey: String, subagentId: String): SubagentSessionEntity? =
         findRow(sessionScopeKey, subagentId)?.let { restoreSession(it) }

@@ -43,7 +43,9 @@ internal object McpServerManager {
             bearerToken = accessToken,
             onUnauthorizedRefresh = { rejected -> McpOAuthManager.refreshOnUnauthorized(server, rejected) },
         )
-        McpServerRepository.update(refreshed)
-        return refreshed
+        return McpServerRepository.updateDiscovery(server, refreshed, accessToken)
+            ?: requireNotNull(McpServerRepository.serverById(serverId)) {
+                AppStrings.get(R.string.mcp_err_server_not_found, "MCP 服务器不存在")
+            }
     }
 }

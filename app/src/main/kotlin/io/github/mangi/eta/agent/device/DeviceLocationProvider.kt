@@ -22,6 +22,7 @@ internal object DeviceLocationProvider {
             val longitude: Double,
             val accuracyMeters: Float?,
             val ageMillis: Long,
+            val provider: String? = null,
         ) : Result
 
         data class Unavailable(val status: String) : Result
@@ -72,6 +73,7 @@ internal object DeviceLocationProvider {
                     longitude = location.longitude,
                     accuracyMeters = location.accuracy.takeIf { location.hasAccuracy() },
                     ageMillis = ageMillis,
+                    provider = location.provider,
                 )
             }
         }

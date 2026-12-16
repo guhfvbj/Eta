@@ -112,6 +112,7 @@ import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolSummaryMessageUi
 import io.github.mangi.eta.ui.model.UserMessageUi
+import io.github.mangi.eta.ui.model.UserMessageOrigin
 import io.github.mangi.eta.ui.model.branchMessageOutline
 import io.github.mangi.eta.ui.model.latestContextUsage
 import io.github.mangi.eta.ui.components.SpeechAutoReadAloud
@@ -1208,10 +1209,11 @@ private fun AgentTimelineEntry.contentType(): Any = when (this) {
 private fun AgentChatMessageUi.isWorkProcessMessage(): Boolean =
     this is ThinkingMessageUi ||
         this is ToolSummaryMessageUi ||
+        (this is UserMessageUi && origin == UserMessageOrigin.BackgroundJob) ||
         (this is ToolActivityMessageUi && toolName != ImageGenToolCatalog.TOOL_NAME)
 
 /**
- * 一轮对话（两条用户消息之间）里最后一条终态结果（Agent 正文或停止/报错等系统结果提示）
+ * 一轮对话（两条真人用户消息之间）里最后一条终态结果（Agent 正文或停止/报错等系统结果提示）
  * 视为最终结果，其余为中间步骤。流式传输期间当前轮次尚未结束，最后一轮不标记，
  * 等传输结束后操作栏才出现；之前已结束轮次的最终结果不受影响。
  */
@@ -1223,7 +1225,7 @@ internal fun resolveFinalResultMessageIds(
     var lastResultMessageId: String? = null
     messages.forEach { message ->
         when (message) {
-            is UserMessageUi -> {
+            is UserMessageUi -> if (message.origin == UserMessageOrigin.Human) {
                 lastResultMessageId?.let(ids::add)
                 lastResultMessageId = null
             }

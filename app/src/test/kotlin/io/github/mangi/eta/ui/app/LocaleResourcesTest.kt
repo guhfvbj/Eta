@@ -27,6 +27,9 @@ class LocaleResourcesTest {
 
     @Test
     fun supportedLocalesSelectExpectedResourcesAndOthersFallBackToEnglish() {
+        assertEquals("OpenViking Enhancement", localizedString("en-US", R.string.openviking_settings_title))
+        assertEquals("OpenViking 增强", localizedString("zh-CN", R.string.openviking_settings_title))
+        assertEquals("OpenViking 增強", localizedString("zh-TW", R.string.openviking_settings_title))
         assertEquals("Settings", localizedString("en-US", R.string.route_settings))
         assertEquals("设置", localizedString("zh-CN", R.string.route_settings))
         assertEquals("设置", localizedString("zh-SG", R.string.route_settings))
@@ -63,6 +66,16 @@ class LocaleResourcesTest {
         assertEquals("Auto-generate titles", localizedString("en-US", R.string.conversation_title_settings_title))
         assertEquals("自动生成对话标题", localizedString("zh-CN", R.string.conversation_title_settings_title))
         assertEquals("自動產生對話標題", localizedString("zh-TW", R.string.conversation_title_settings_title))
+        assertEquals("Load MCP tools on demand", localizedString("en-US", R.string.tools_mcp_deferred_title))
+        assertEquals("MCP 工具按需加载", localizedString("zh-CN", R.string.tools_mcp_deferred_title))
+        assertEquals("MCP 工具按需載入", localizedString("zh-TW", R.string.tools_mcp_deferred_title))
+        assertEquals("Allow model-authored tools", localizedString("en-US", R.string.settings_self_author_tools))
+        assertEquals("允许模型自建工具", localizedString("zh-CN", R.string.settings_self_author_tools))
+        assertEquals("允許模型自建工具", localizedString("zh-TW", R.string.settings_self_author_tools))
+        assertEquals("The subagent was interrupted before it could return a complete result.",
+            localizedString("en-US", R.string.subagent_interrupted_result))
+        assertEquals("子智能体执行已中断，未取得完整结果。", localizedString("zh-CN", R.string.subagent_interrupted_result))
+        assertEquals("子代理執行已中斷，未取得完整結果。", localizedString("zh-TW", R.string.subagent_interrupted_result))
         assertEquals("Floating assistant", localizedString("en-US", R.string.assistant_overlay_settings_title))
         assertEquals("全局浮窗助手", localizedString("zh-CN", R.string.assistant_overlay_settings_title))
         assertEquals("全域浮窗助手", localizedString("zh-TW", R.string.assistant_overlay_settings_title))
@@ -120,6 +133,33 @@ class LocaleResourcesTest {
         assertEquals("External servers", localizedString("en-US", R.string.mcp_group_external_servers))
         assertEquals("外部服务器", localizedString("zh-CN", R.string.mcp_group_external_servers))
         assertEquals("外部伺服器", localizedString("zh-TW", R.string.mcp_group_external_servers))
+    }
+
+    @Test
+    fun promptStudioTitlesAndFieldStatisticsAreLocalized() {
+        val titles = mapOf(
+            R.string.prompt_studio_title to listOf("System Prompt Editor", "系统提示词编辑", "系統提示詞編輯"),
+            R.string.prompt_studio_editor_title to listOf("Edit system prompt", "编辑系统提示词", "編輯系統提示詞"),
+            R.string.prompt_studio_versions_title to listOf("Version history", "版本历史", "版本歷史"),
+            R.string.prompt_preset_title to listOf("Presets, import and export", "预设与导入导出", "預設集與匯入匯出"),
+            R.string.prompt_preset_editor_title to listOf("Edit preset", "编辑预设", "編輯預設集"),
+            R.string.prompt_preset_editor_new to listOf("New preset", "新建预设", "新建預設集"),
+            R.string.prompt_snapshot_title to listOf("Request snapshots", "请求快照", "请求快照"),
+            R.string.prompt_snapshot_detail_title to listOf("Snapshot details", "快照详情", "快照详情"),
+            R.string.prompt_effective_title to listOf("Effective system prompt", "当前生效提示词", "目前生效提示詞"),
+            R.string.prompt_integrity_title to listOf("Prompt integrity", "提示词完整性", "提示詞完整性"),
+            R.string.prompt_segment_full to listOf("Full system prompt", "完整系统提示词", "完整系統提示詞"),
+        )
+        listOf("en-US", "zh-CN", "zh-TW").forEachIndexed { index, locale ->
+            applyLocale(locale)
+            titles.forEach { (id, expected) ->
+                assertEquals(expected[index], context.resources.getString(id))
+            }
+            assertEquals(
+                listOf("2 characters · About 1 tokens · 6 bytes", "2 字 · 约 1 token · 6 字节", "2 字 · 約 1 token · 6 位元組")[index],
+                context.resources.getString(R.string.prompt_field_stats, 2, 1, 6),
+            )
+        }
     }
 
     @Test

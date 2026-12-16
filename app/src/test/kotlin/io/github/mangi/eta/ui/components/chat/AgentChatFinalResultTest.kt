@@ -6,6 +6,7 @@ import io.github.mangi.eta.ui.model.SystemNoticeCode
 import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
+import io.github.mangi.eta.ui.model.UserMessageOrigin
 import io.github.mangi.eta.ui.model.UserMessageUi
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -154,6 +155,25 @@ class AgentChatFinalResultTest {
         )
 
         assertEquals(setOf("agent-1"), resolveFinalResultMessageIds(messages, isStreaming = false))
+    }
+
+    @Test
+    fun backgroundJobContinuesTheHumanTurnForFinalResultActions() {
+        val messages = listOf(
+            UserMessageUi(id = "user", content = "Run a command"),
+            AgentMessageUi(id = "initial-answer", content = "The command is running."),
+            UserMessageUi(
+                id = "wakeup",
+                content = "Background command job_3a20f04c completed\nExit code: 0",
+                origin = UserMessageOrigin.BackgroundJob,
+            ),
+            toolActivity("tool"),
+        )
+        assertEquals(setOf("initial-answer"), resolveFinalResultMessageIds(messages))
+        assertEquals(emptySet<String>(), resolveFinalResultMessageIds(messages, isStreaming = true))
+
+        val completed = messages + AgentMessageUi(id = "wakeup-answer", content = "The command finished.")
+        assertEquals(setOf("wakeup-answer"), resolveFinalResultMessageIds(completed))
     }
 
     private fun toolActivity(id: String): AgentChatMessageUi = ToolActivityMessageUi(

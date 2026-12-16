@@ -39,6 +39,8 @@ import io.github.mangi.eta.agent.mcp.McpRunSnapshot
 import io.github.mangi.eta.agent.mcp.McpServerManager
 import io.github.mangi.eta.agent.mcp.server.EtaMcpServerHost
 import io.github.mangi.eta.agent.mcp.validateMcpEndpoint
+import io.github.mangi.eta.config.Prefs
+import io.github.mangi.eta.ui.state.rememberLocalAgentSetting
 import io.github.mangi.eta.agent.runtime.AgentRunCancelledException
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.data.model.McpAuthorizationType
@@ -69,6 +71,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.MoreConnections
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -79,7 +82,10 @@ internal fun McpServersScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val servers by McpServerRepository.serversFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+    val deferred by rememberLocalAgentSetting(Prefs.Keys.AGENT_MCP_EXPOSURE_DEFERRED) { Prefs.mcpToolExposureDeferred() }
+    val loadingMode by rememberLocalAgentSetting(Prefs.Keys.AGENT_TOOL_LOADING_MODE) { Prefs.toolLoadingMode() }
+    val serversFlow = remember { McpServerRepository.serversFlow() }
+    val servers by serversFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     var showAdd by remember { mutableStateOf(false) }
     val nameState = remember { TextFieldState() }
     val urlState = remember { TextFieldState() }
@@ -416,6 +422,23 @@ internal fun McpServersScreen(
                 )
             }
         }
+        item(key = "mcp-tool-exposure") {
+            Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                SwitchPreference(
+                    title = stringResource(R.string.tools_mcp_deferred_title),
+                    summary = if (deferred != false) {
+                        stringResource(R.string.tools_mcp_deferred_summary)
+                    } else {
+                        stringResource(R.string.tools_mcp_deferred_summary_off, McpRunSnapshot.DIRECT_TOOL_LIMIT)
+                    },
+                    checked = deferred != false,
+                    enabled = deferred != null,
+                    onCheckedChange = { checked ->
+                        scope.launch(Dispatchers.IO) { Prefs.setMcpToolExposureDeferred(checked) }
+                    },
+                )
+            }
+        }
         item(key = "servers") {
             Row(
                 modifier = Modifier
@@ -483,7 +506,9 @@ internal fun McpServersScreen(
                     }
                 }
             }
-            if (activeRunTools > McpRunSnapshot.DIRECT_TOOL_LIMIT) {
+            if (activeRunTools > McpRunSnapshot.DIRECT_TOOL_LIMIT &&
+                (deferred == false || loadingMode == Prefs.Keys.TOOL_LOADING_MODE_OFF)
+            ) {
                 FooterHint(
                     text = stringResource(
                         R.string.mcp_catalog_mode_hint,

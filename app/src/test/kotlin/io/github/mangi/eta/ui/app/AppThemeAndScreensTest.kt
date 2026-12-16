@@ -5,7 +5,6 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.BroadcastFrameClock
@@ -26,6 +25,12 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.state.ToggleableState
+import io.github.mangi.eta.data.datastore.SettingsDataStore
+import io.github.mangi.eta.data.model.OpenVikingSettings
+import io.github.mangi.eta.ui.screens.memory.OpenVikingSettingsPage
+import io.github.mangi.eta.ui.state.OpenVikingSettingsStore
+import kotlinx.coroutines.runBlocking
 import androidx.compose.ui.window.Dialog
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.R
@@ -49,8 +54,18 @@ import io.github.mangi.eta.ui.model.SkillItemUi
 import io.github.mangi.eta.ui.model.ToolGroupUi
 import io.github.mangi.eta.ui.model.ToolItemUi
 import io.github.mangi.eta.ui.navigation.NewProviderType
+import io.github.mangi.eta.ui.screens.prompts.PromptStudioScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptEditorScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptVersionsScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptPresetsScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptSnapshotsScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptSnapshotDetailScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptEffectiveScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptEffectiveItemScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptIntegrityScreen
 import io.github.mangi.eta.ui.screens.providers.CommunityCatalogScreen
 import io.github.mangi.eta.ui.screens.providers.ModelProviderDetailScreen
+import io.github.mangi.eta.ui.screens.providers.ProviderModelEditScreen
 import io.github.mangi.eta.ui.screens.providers.ModelProviderListScreen
 import io.github.mangi.eta.ui.screens.backup.DataBackupScreen
 import io.github.mangi.eta.ui.screens.browser.AgentBrowserScreen
@@ -59,9 +74,12 @@ import io.github.mangi.eta.ui.screens.characters.CharacterMemoryScreen
 import io.github.mangi.eta.ui.screens.characters.CharacterPersonaScreen
 import io.github.mangi.eta.ui.screens.enhance.SystemEnhanceScreen
 import io.github.mangi.eta.ui.screens.mcp.McpServersScreen
+import io.github.mangi.eta.ui.screens.tools.ToolRecipeEditScreen
+import io.github.mangi.eta.ui.screens.tools.ToolRecipesScreen
 import io.github.mangi.eta.ui.screens.memory.AgentMemoryScreen
 import io.github.mangi.eta.ui.screens.permissions.PermissionHealthScreen
 import io.github.mangi.eta.ui.screens.settings.AssistantOverlaySettingsScreen
+import io.github.mangi.eta.ui.screens.memory.OpenVikingSettingsScreen
 import io.github.mangi.eta.ui.screens.settings.ConversationTitleSettingsScreen
 import io.github.mangi.eta.ui.screens.skills.AgentSkillsScreen
 import io.github.mangi.eta.ui.screens.subagent.SubagentSettingsScreen
@@ -82,6 +100,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -195,7 +214,6 @@ class AppThemeAndScreensTest {
     fun primaryAndSecondaryScreensComposeAndInteract() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val activity = controller.get()
-        val looper = shadowOf(Looper.getMainLooper())
         val appInfo = activity.application.applicationInfo
         val previousLocaleConfig = ReflectionHelpers.getField<Int>(appInfo, "localeConfigRes")
 
@@ -246,7 +264,10 @@ class AppThemeAndScreensTest {
             savedContent = "# Memory",
             draft = "# Memory",
         )
-        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val frameClock = BroadcastFrameClock()
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + frameClock)
+        val recomposer = Recomposer(storeScope.coroutineContext)
+        val view = ComposeView(activity)
         val characterStore = CharacterLibraryStore(activity, storeScope)
         val catalogStore = CommunityCatalogStore(activity, storeScope)
         val browserSession = BrowserSessionRegistry.get("test-session")
@@ -254,9 +275,11 @@ class AppThemeAndScreensTest {
         try {
             // Robolectric 的 ApplicationInfo 未载入 Manifest 引用的语言资源。
             ReflectionHelpers.setField(appInfo, "localeConfigRes", R.xml.locales_config)
-            activity.setContent {
+            storeScope.launch { recomposer.runRecomposeAndApplyChanges() }
+            view.setParentCompositionContext(recomposer)
+            view.setContent {
                 key(screenIndex) {
-                    AgentAppTheme(appearance = AppearanceSettings()) {
+                    AgentAppTheme(appearance = AppearanceSettings(), provideGlassHost = true) {
                         pageDensity = LocalDensity.current.density
                         when (screenIndex) {
                             0 -> AppearanceSettingsScreen(onBack = { backPressedCount++ })
@@ -305,29 +328,70 @@ class AppThemeAndScreensTest {
                             27 -> AgentAppRoot()
                             28 -> ConversationTitleSettingsScreen(onBack = { backPressedCount++ })
                             29 -> AssistantOverlaySettingsScreen(onBack = { backPressedCount++ })
+                            30 -> OpenVikingSettingsScreen(onBack = { backPressedCount++ })
+                            31 -> ToolRecipesScreen(onEdit = {}, onBack = { backPressedCount++ })
+                            32 -> ToolRecipeEditScreen(name = "fixture_recipe", onBack = { backPressedCount++ })
+                            33 -> PromptStudioScreen(onBack = {}, onNavigate = {})
+                            34 -> PromptEditorScreen(onBack = {})
+                            35 -> PromptVersionsScreen(onBack = {})
+                            36 -> PromptPresetsScreen(onBack = {}, onEditPreset = { _, _ -> })
+                            37 -> PromptEditorScreen(onBack = {}, presetMode = true)
+                            38 -> PromptSnapshotsScreen(onBack = {}, onOpen = {})
+                            39 -> PromptSnapshotDetailScreen(fileName = "snapshot-test.json", onBack = {})
+                            40 -> PromptEffectiveScreen(onBack = {}, onOpenSegment = { _, _ -> })
+                            41 -> PromptEffectiveItemScreen(segment = -1, fileName = "snapshot-test.json", onBack = {})
+                            42 -> PromptIntegrityScreen(onBack = {})
+                            43 -> ProviderModelEditScreen(providerId = "builtin-openai", modelId = null, onBack = {})
                         }
                     }
                 }
             }
 
-            for (index in 0..29) {
+            activity.setContentView(view)
+            for (index in 0..43) {
                 screenIndex = index
-                looper.idle()
-                measureAndLayoutActivity(activity)
-                looper.idle()
+                repeat(3) { composeFrame(activity, frameClock) }
                 assertEquals(baseDensity, pageDensity, 0.001f)
                 val nodes = collectSemanticsNodes(activity.window.decorView)
                 assertTrue(
                     "Expected non-empty semantics tree for screenIndex=$index",
                     nodes.isNotEmpty(),
                 )
+                val promptTitle = when (index) {
+                    33 -> R.string.prompt_studio_title
+                    34 -> R.string.prompt_studio_editor_title
+                    35 -> R.string.prompt_studio_versions_title
+                    36 -> R.string.prompt_preset_title
+                    38 -> R.string.prompt_snapshot_title
+                    39 -> R.string.prompt_snapshot_detail_title
+                    40, 41 -> R.string.prompt_effective_title
+                    42 -> R.string.prompt_integrity_title
+                    else -> null
+                }
+                if (promptTitle != null) assertTrue("Expected prompt title for screenIndex=$index", showsText(activity, promptTitle))
+                if (index == 37) {
+                    assertTrue(showsText(activity, R.string.prompt_preset_editor_new) ||
+                        showsText(activity, R.string.prompt_preset_editor_title))
+                }
+                if (index == 43) assertTrue(showsText(activity, R.string.page_add_model_532a64))
+                if (index == 30) assertTrue(showsText(activity, R.string.openviking_settings_title))
+                if (index == 31) {
+                    assertTrue(showsText(activity, R.string.route_tool_recipes))
+                    assertTrue(showsContentDescription(activity, R.string.recipe_import))
+                }
+                if (index == 1 || index == 8) {
+                    assertEquals("MCP exposure switch at screenIndex=$index", index == 8,
+                        showsText(activity, R.string.tools_mcp_deferred_title))
+                }
+                if (index == 1 || index == 12) {
+                    val openViking = showsText(activity, R.string.openviking_settings_title)
+                    assertEquals("OpenViking entry at screenIndex=$index", index == 12, openViking)
+                }
             }
 
             // 验证 AppearanceSettingsScreen 返回按钮语义点击可触发 onBack
             screenIndex = 0
-            looper.idle()
-            measureAndLayoutActivity(activity)
-            looper.idle()
+            repeat(3) { composeFrame(activity, frameClock) }
             val backLabel = activity.getString(R.string.action_back)
             val backButtons = collectSemanticsNodes(activity.window.decorView, merged = true).filter { node ->
                 node.config.contains(SemanticsActions.OnClick) &&
@@ -338,9 +402,82 @@ class AppThemeAndScreensTest {
             assertEquals(true, clicked)
             assertEquals(1, backPressedCount)
         } finally {
+            view.disposeComposition()
+            recomposer.cancel()
+            storeScope.cancel()
             controller.pause().stop().destroy()
             ReflectionHelpers.setField(appInfo, "localeConfigRes", previousLocaleConfig)
         }
+    }
+
+    @Test
+    fun openVikingRendersLoadingThenTheEnabledFormWithAdvancedFieldsCollapsed() {
+        val original = runBlocking { SettingsDataStore.openVikingSettings() }
+        runBlocking { SettingsDataStore.setOpenVikingSettings(OpenVikingSettings(enabled = true)) }
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val activity = controller.get()
+        val frameClock = BroadcastFrameClock()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + frameClock)
+        val recomposer = Recomposer(scope.coroutineContext)
+        val store = OpenVikingSettingsStore(activity, scope)
+        val view = ComposeView(activity)
+        try {
+            scope.launch { recomposer.runRecomposeAndApplyChanges() }
+            view.setParentCompositionContext(recomposer)
+            view.setContent {
+                AgentAppTheme(appearance = AppearanceSettings()) {
+                    OpenVikingSettingsPage(store, onBack = {})
+                }
+            }
+            activity.setContentView(view)
+            repeat(6) { composeFrame(activity, frameClock) }
+            assertTrue(showsText(activity, R.string.openviking_loading))
+
+            store.start()
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!store.uiState.value.loaded && System.nanoTime() < deadline) {
+                composeFrame(activity, frameClock)
+                if (!store.uiState.value.loaded) Thread.sleep(5)
+            }
+            repeat(6) { composeFrame(activity, frameClock) }
+            assertTrue(showsText(activity, R.string.openviking_enabled))
+            assertFalse(showsText(activity, R.string.openviking_loading))
+            assertFalse(showsText(activity, R.string.openviking_deadline))
+            assertTrue(collectSemanticsNodes(activity.window.decorView).any { node ->
+                node.config.getOrNull(SemanticsProperties.ToggleableState) == ToggleableState.On
+            })
+        } finally {
+            view.disposeComposition()
+            store.close()
+            recomposer.cancel()
+            scope.cancel()
+            controller.pause().stop().destroy()
+            runBlocking { SettingsDataStore.setOpenVikingSettings(original) }
+        }
+    }
+
+    private fun showsText(activity: ComponentActivity, resource: Int): Boolean {
+        val expected = activity.getString(resource)
+        return collectSemanticsNodes(activity.window.decorView).any { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == expected } == true
+        }
+    }
+
+    private fun showsContentDescription(activity: ComponentActivity, resource: Int): Boolean {
+        val expected = activity.getString(resource)
+        return collectSemanticsNodes(activity.window.decorView).any { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it == expected } == true
+        }
+    }
+
+    private fun composeFrame(activity: ComponentActivity, frameClock: BroadcastFrameClock) {
+        Snapshot.sendApplyNotifications()
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofMillis(16))
+        frameClock.sendFrame(SystemClock.uptimeMillis() * 1_000_000L)
+        forceLayoutTree(activity.window.decorView)
+        measureAndLayoutActivity(activity)
+        looper.idle()
     }
 
     private fun forceLayoutTree(view: View) {

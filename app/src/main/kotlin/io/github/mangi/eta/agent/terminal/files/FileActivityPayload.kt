@@ -52,16 +52,16 @@ internal data class FileActivityPayload(
 
     val fileName: String
         get() {
-            val trimmed = path.trimEnd('/')
-            if (trimmed.isEmpty()) return if (path.startsWith('/')) "/" else ""
-            val slash = trimmed.lastIndexOf('/')
+            val trimmed = path.trimEnd('/', '\\')
+            if (trimmed.isEmpty()) return if (path.startsWith('/') || path.startsWith('\\')) path.first().toString() else ""
+            val slash = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
             return if (slash >= 0) trimmed.substring(slash + 1) else trimmed
         }
 
     val parentDir: String
         get() {
-            val trimmed = path.trimEnd('/')
-            val slash = trimmed.lastIndexOf('/')
+            val trimmed = path.trimEnd('/', '\\')
+            val slash = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
             return if (slash <= 0) "" else trimmed.substring(0, slash)
         }
 

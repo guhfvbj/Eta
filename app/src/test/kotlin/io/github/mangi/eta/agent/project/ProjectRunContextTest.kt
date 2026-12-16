@@ -14,6 +14,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
@@ -33,6 +35,7 @@ class ProjectRunContextTest {
         assertNull(ProjectRepository.normalizeWorkspaceRelativePath("bad\u0000name"))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun workingDirResolverMapsWorkspaceAndAndroidMountsAccurately() {
         val workspaceRoot = tempFolder.newFolder("workspace")
@@ -133,6 +136,7 @@ class ProjectRunContextTest {
         assertEquals("/storage/emulated/0/Projects/eta", resolvedStorage.linuxCwd)
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun linuxProjectsMapBackToAndroidAndKeepRootfsDirectoriesLinuxOnly() {
         val rootfs = tempFolder.newFolder("terminal", "debian", "rootfs")
@@ -175,6 +179,7 @@ class ProjectRunContextTest {
         assertEquals("/workspace/demo", ProjectRepository.linuxPathOf(workspaceProject.copy(workingDirKind = ProjectWorkingDirKind.WORKSPACE, workingDirPath = "demo")))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun instructionLoaderPrefersAgentsMdFallsBackToClaudeMdAndBlocksSymlinkEscape() {
         val dir = tempFolder.newFolder("repo")
@@ -206,6 +211,7 @@ class ProjectRunContextTest {
         assertNull(ProjectInstructionLoader.load(escapeDir))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun projectRunContextAppliesCwdAndBuildsStructuredGuidance() {
         val workspaceRoot = tempFolder.newFolder("ws-run")

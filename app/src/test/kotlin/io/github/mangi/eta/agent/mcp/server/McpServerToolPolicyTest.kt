@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.mcp.server
 
+import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.tool.AgentToolRequirements
 import org.json.JSONObject
@@ -18,11 +20,9 @@ class McpServerToolPolicyTest {
     /** 新增本地工具时必须显式决定是否对外：要么归入分级，要么登记在这里的不对外清单。 */
     @Test
     fun everyLocalToolIsClassifiedOrExplicitlyExcluded() {
-        val excluded = setOf(
-            "memory_get", "memory_write", "character_memory_get", "character_memory_write",
-            "skills_list", "skills_read", "skills_read_resource", "skills_list_curated",
-            "skills_inspect_github", "skills_install_from_github", "generate_image",
-        )
+        val excluded = McpServerToolPolicy.excludedToolNames
+        assertTrue(excluded.containsAll(AgentOpenVikingToolCatalog.names))
+        assertTrue(excluded.containsAll(AgentRecipeToolCatalog.names))
         val unclassified = AgentToolRequirements.toolNames - McpServerToolPolicy.classifiedToolNames - excluded
         assertEquals(emptySet<String>(), unclassified)
         excluded.forEach { assertNull(it, McpServerToolPolicy.tierOf(it)) }
