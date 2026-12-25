@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.skill
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -20,6 +21,8 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNoException
 import org.junit.Rule
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
@@ -101,12 +104,200 @@ class PublicGitHubSkillSourceTest {
         assertFalse(staleArchive.exists())
         val download = requests.single { it.url.host == "codeload.github.com" }
         assertEquals("/$OWNER/$REPOSITORY/zip/$COMMIT_SHA", download.url.encodedPath)
+        requests.forEach { request -> assertNull(request.header("Authorization")) }
         source.close()
     }
 
     @Test
-    fun `redirects are rejected instead of following an untrusted host`() {
+    fun `api bearer token is normalized and resolved once across inspection and download`() {
+        val requests = mutableListOf<Request>()
         val client = fakeClient { request ->
+            requests += request
+            if (request.url.host == "codeload.github.com") {
+                response(request, byteArrayOf(0x50, 0x4b, 0x03, 0x04).toResponseBody())
+            } else {
+                inspectionResponse(request)
+            }
+        }
+        var tokenLookups = 0
+        PublicGitHubSkillSource(temporaryFolder.root, client) {
+            tokenLookups++
+            "  bEaReR   $TOKEN  "
+        }.use { source ->
+            assertEquals(0, tokenLookups)
+            assertEquals(COMMIT_SHA, source.listCurated().commitSha)
+            source.downloadArchive(GitHubSkillRepository(OWNER, REPOSITORY, ref = "main")).use { archive ->
+                assertEquals(COMMIT_SHA, archive.commitSha)
+            }
+            assertEquals(1, tokenLookups)
+        }
+
+        val apiRequests = requests.filter { it.url.host == "api.github.com" }
+        assertEquals(3, apiRequests.size)
+        apiRequests.forEach { request -> assertEquals("Bearer $TOKEN", request.header("Authorization")) }
+        assertNull(requests.single { it.url.host == "codeload.github.com" }.header("Authorization"))
+    }
+
+    @Test
+    fun `blank and unsafe bearer tokens are ignored`() {
+        val invalidTokens = listOf(
+            "", "   ", "  bEaReR   ", "part\rrest", "part\nrest", "$TOKEN\r\n",
+            "part\u0000rest", "part\u007frest", "part\u0085rest", "part\trest", "part\u00e9rest",
+        )
+        val client = fakeClient { request ->
+            assertNull(request.header("Authorization"))
+            inspectionResponse(request)
+        }
+        for (token in invalidTokens) {
+            PublicGitHubSkillSource(temporaryFolder.root, client) { token }.use { source ->
+                assertEquals(COMMIT_SHA, source.listCurated().commitSha)
+            }
+        }
+    }
+
+    @Test
+    fun `token provider failure is cached as anonymous access`() {
+        var tokenLookups = 0
+        val client = fakeClient { request ->
+            assertNull(request.header("Authorization"))
+            inspectionResponse(request)
+        }
+        PublicGitHubSkillSource(temporaryFolder.root, client) {
+            tokenLookups++
+            error("Unable to read saved token")
+        }.use { source ->
+            assertEquals(COMMIT_SHA, source.listCurated().commitSha)
+            assertEquals(1, tokenLookups)
+        }
+    }
+
+    @Test
+    fun `authenticated 401 retries the same request anonymously and discards the token`() {
+        val requests = mutableListOf<Request>()
+        val client = fakeClient { request ->
+            requests += request
+            if (request.header("Authorization") != null) {
+                statusResponse(request, 401)
+            } else {
+                inspectionResponse(request)
+            }
+        }
+        var tokenLookups = 0
+        PublicGitHubSkillSource(temporaryFolder.root, client) {
+            tokenLookups++
+            TOKEN
+        }.use { source ->
+            assertEquals(COMMIT_SHA, source.listCurated().commitSha)
+            assertEquals(COMMIT_SHA, source.listCurated().commitSha)
+            assertEquals(1, tokenLookups)
+        }
+
+        assertEquals(4, requests.size) // second inspection reuses the immutable tree
+        assertEquals(requests[0].url, requests[1].url)
+        assertEquals("Bearer $TOKEN", requests[0].header("Authorization"))
+        requests.drop(1).forEach { request -> assertNull(request.header("Authorization")) }
+    }
+
+    @Test
+    fun `authenticated quota errors retry anonymously and preserve the public git fallback`() {
+        for (status in listOf(403, 429)) {
+            val requests = mutableListOf<Request>()
+            val client = fakeClient { request ->
+                requests += request
+                when (request.url.host) {
+                    "api.github.com" -> rateLimitedResponse(request, code = status)
+                    "github.com" -> response(request, gitRefsAdvertisement(
+                        COMMIT_SHA, "main", listOf("refs/heads/main" to COMMIT_SHA),
+                    ).toResponseBody())
+                    "codeload.github.com" -> response(request,
+                        zipArchive("$REPOSITORY-$COMMIT_SHA/skills/alpha/SKILL.md").toResponseBody())
+                    else -> error("unexpected host")
+                }
+            }
+            PublicGitHubSkillSource(temporaryFolder.root, client) { TOKEN }.use { source ->
+                assertEquals(COMMIT_SHA, source.inspect(GitHubSkillRepository(OWNER, REPOSITORY, ref = "main")).commitSha)
+            }
+            assertEquals(listOf("api.github.com", "api.github.com", "github.com", "codeload.github.com"),
+                requests.map { it.url.host })
+            assertEquals("Bearer $TOKEN", requests.first().header("Authorization"))
+            requests.drop(1).forEach { assertNull(it.header("Authorization")) }
+        }
+    }
+
+    @Test
+    fun `failed anonymous retry reports its own HTTP error`() {
+        for ((status, expectedCode) in errorCodes) {
+            val authorizationHeaders = mutableListOf<String?>()
+            val client = fakeClient { request ->
+                val authorization = request.header("Authorization")
+                authorizationHeaders += authorization
+                statusResponse(request, if (authorization != null) 401 else status)
+            }
+            PublicGitHubSkillSource(temporaryFolder.root, client) { TOKEN }.use { source ->
+                val failure = assertThrows(GitHubSkillSourceException::class.java) { source.listCurated() }
+                assertEquals(expectedCode, failure.code)
+                assertEquals(listOf("Bearer $TOKEN", null), authorizationHeaders)
+            }
+        }
+    }
+
+    @Test
+    fun `authenticated errors unrelated to authorization or rate limits are not retried`() {
+        for ((status, expectedCode) in errorCodes.filterKeys { it != 401 }) {
+            val authorizationHeaders = mutableListOf<String?>()
+            val client = fakeClient { request ->
+                authorizationHeaders += request.header("Authorization")
+                statusResponse(request, status)
+            }
+            PublicGitHubSkillSource(temporaryFolder.root, client) { TOKEN }.use { source ->
+                val failure = assertThrows(GitHubSkillSourceException::class.java) { source.listCurated() }
+                assertEquals(expectedCode, failure.code)
+                assertEquals(listOf("Bearer $TOKEN"), authorizationHeaders)
+            }
+        }
+    }
+
+    @Test
+    fun `codeload 401 uses the normal error path and preserves the api token`() {
+        val requests = mutableListOf<Request>()
+        val client = fakeClient { request ->
+            requests += request
+            if (request.url.host == "codeload.github.com") statusResponse(request, 401)
+            else inspectionResponse(request)
+        }
+        PublicGitHubSkillSource(temporaryFolder.root, client) { TOKEN }.use { source ->
+            val failure = assertThrows(GitHubSkillSourceException::class.java) {
+                source.downloadArchive(GitHubSkillRepository(OWNER, REPOSITORY, ref = "main"))
+            }
+            assertEquals("GITHUB_REQUEST_FAILED", failure.code)
+            assertEquals(COMMIT_SHA, source.listCurated().commitSha)
+        }
+
+        assertNull(requests.single { it.url.host == "codeload.github.com" }.header("Authorization"))
+        assertEquals(
+            listOf("Bearer $TOKEN", "Bearer $TOKEN", "Bearer $TOKEN"),
+            requests.filter { it.url.host == "api.github.com" }.map { it.header("Authorization") },
+        )
+    }
+
+    @Test
+    fun `authenticated network failure does not retain a credential in its cause`() {
+        val client = fakeClient { request ->
+            throw IOException("Failed with ${request.header("Authorization")}")
+        }
+        PublicGitHubSkillSource(temporaryFolder.root, client) { TOKEN }.use { source ->
+            val failure = assertThrows(GitHubSkillSourceException::class.java) { source.listCurated() }
+            assertEquals("GITHUB_NETWORK_ERROR", failure.code)
+            assertNull(failure.cause)
+            assertFalse(failure.message.orEmpty().contains(TOKEN))
+        }
+    }
+
+    @Test
+    fun `redirects are rejected instead of following an untrusted host`() {
+        val requests = mutableListOf<Request>()
+        val client = fakeClient { request ->
+            requests += request
             Response.Builder()
                 .request(request)
                 .protocol(Protocol.HTTP_1_1)
@@ -116,13 +307,15 @@ class PublicGitHubSkillSourceTest {
                 .body(ByteArray(0).toResponseBody())
                 .build()
         }
-        val source = PublicGitHubSkillSource(temporaryFolder.root, client)
+        val source = PublicGitHubSkillSource(temporaryFolder.root, client) { TOKEN }
 
         val failure = assertThrows(GitHubSkillSourceException::class.java) {
             source.inspect(GitHubSkillRepository(OWNER, REPOSITORY, ref = "main"))
         }
 
         assertEquals("GITHUB_REDIRECT_REJECTED", failure.code)
+        assertEquals("api.github.com", requests.single().url.host)
+        assertEquals("Bearer $TOKEN", requests.single().header("Authorization"))
         source.close()
     }
 
@@ -157,6 +350,7 @@ class PublicGitHubSkillSourceTest {
         source.close()
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun `download cache rejects directory symlink`() {
         val external = temporaryFolder.newFolder("external-cache")
@@ -318,6 +512,25 @@ class PublicGitHubSkillSourceTest {
     }
 
     @Test
+    fun `cached metadata and trees are shared only within the same credential scope`() {
+        val requests = mutableListOf<Request>()
+        val sharedCache = GitHubSkillSourceCache()
+        val client = fakeClient { request ->
+            requests += request
+            inspectionResponse(request).newBuilder().header("ETag", "fixture").build()
+        }
+        for (credential in listOf(TOKEN, TOKEN, null, null)) {
+            PublicGitHubSkillSource(temporaryFolder.root, client, sharedCache) { credential }.use { source ->
+                assertEquals(COMMIT_SHA, source.listCurated().commitSha)
+            }
+        }
+        val commits = requests.filter { it.url.encodedPath.endsWith("/commits/main") }
+        assertEquals(listOf(null, "fixture", null, "fixture"), commits.map { it.header("If-None-Match") })
+        val trees = requests.filter { it.url.encodedPath.contains("/git/trees/") }
+        assertEquals(listOf("Bearer $TOKEN", null), trees.map { it.header("Authorization") })
+    }
+
+    @Test
     fun `rate limit error reports reset wait time and distinguishes non rate limit 403`() {
         val rateLimitedClient = fakeClient { request ->
             rateLimitedResponse(request, code = 429, resetEpoch = 1_180L)
@@ -396,6 +609,22 @@ class PublicGitHubSkillSourceTest {
             .addInterceptor { chain -> handler(chain.request()) }
             .build()
 
+    private fun inspectionResponse(request: Request): Response = when {
+        request.url.encodedPath.endsWith("/commits/main") -> jsonResponse(request, commitJson())
+        request.url.encodedPath.endsWith("/git/trees/$TREE_SHA") ->
+            jsonResponse(request, JSONObject().put("tree", JSONArray()))
+        else -> error("unexpected URL ${request.url}")
+    }
+
+    private fun statusResponse(request: Request, status: Int): Response =
+        Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(status)
+            .message("Test response")
+            .body(ByteArray(0).toResponseBody())
+            .build()
+
     private fun commitJson(): JSONObject = JSONObject()
         .put("sha", COMMIT_SHA)
         .put(
@@ -471,5 +700,12 @@ class PublicGitHubSkillSourceTest {
         const val REPOSITORY = "skills"
         const val COMMIT_SHA = "1111111111111111111111111111111111111111"
         const val TREE_SHA = "2222222222222222222222222222222222222222"
+        const val TOKEN = "test-github-token"
+        val errorCodes = mapOf(
+            401 to "GITHUB_REQUEST_FAILED",
+            403 to "GITHUB_REQUEST_FAILED",
+            404 to "GITHUB_NOT_FOUND",
+            500 to "GITHUB_REQUEST_FAILED",
+        )
     }
 }

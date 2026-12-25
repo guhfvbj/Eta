@@ -20,6 +20,7 @@ import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.TokenUsageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
+import io.github.mangi.eta.ui.model.UserMessageOrigin
 import io.github.mangi.eta.ui.model.UserMessageUi
 
 internal class AgentRunMessageProjector(
@@ -66,9 +67,11 @@ internal class AgentRunMessageProjector(
         runId: String,
         messages: List<AgentChatMessageUi>,
         liveTurnUsage: LiveTurnUsageUi?,
+        origin: UserMessageOrigin = UserMessageOrigin.Human,
     ): EventProjection {
+        if (origin == UserMessageOrigin.BackgroundJob) return EventProjection(messages, liveTurnUsage)
         val pending = liveTurnUsage ?: return EventProjection(messages, null)
-        val turnStartIndex = messages.indexOfLast { it is UserMessageUi }
+        val turnStartIndex = usageSegmentStart(messages)
         val targetIndex = messages.indices.lastOrNull { index ->
             index > turnStartIndex &&
                 messages[index] is AgentMessageUi &&
@@ -182,7 +185,7 @@ internal class AgentRunMessageProjector(
         messages: List<AgentChatMessageUi>,
     ): List<AgentChatMessageUi> {
         if (usage.isEmpty) return messages
-        val turnStartIndex = messages.indexOfLast { it is UserMessageUi }
+        val turnStartIndex = usageSegmentStart(messages)
         val targetIndex = messages.indexOfLast { message ->
             message is AgentMessageUi && isAssistantMessageForRound(message.id, runId, round)
         }
@@ -208,7 +211,7 @@ internal class AgentRunMessageProjector(
     ): EventProjection {
         if (incoming.isEmpty) return EventProjection(messages, liveTurnUsage)
         val effective = resolveEffectiveTurnUsage(liveTurnUsage, incoming)
-        val turnStartIndex = messages.indexOfLast { it is UserMessageUi }
+        val turnStartIndex = usageSegmentStart(messages)
         val targetIndex = messages.indexOfLast { message ->
             message is AgentMessageUi && isAssistantMessageForRound(message.id, runId, round)
         }
@@ -745,10 +748,7 @@ internal class AgentRunMessageProjector(
     ): List<AgentChatMessageUi> =
         messages.map { message ->
             if (message is ToolActivityMessageUi && message.status == ToolActivityStatusUi.Running) {
-                message.copy(
-                    status = ToolActivityStatusUi.Failed,
-                    resultSummary = reason.take(MAX_TOOL_RESULT_PREVIEW_CHARS),
-                )
+                message.terminated(reason.take(MAX_TOOL_RESULT_PREVIEW_CHARS), cancelled = false)
             } else {
                 message
             }
@@ -898,6 +898,10 @@ internal class AgentRunMessageProjector(
         "$runId-tool-$round-${toolCallId.ifBlank { "unknown" }}"
 
     companion object {
+        // A job notice is rendered as a user row, but AgentLoop keeps the same cumulative usage.
+        private fun usageSegmentStart(messages: List<AgentChatMessageUi>): Int =
+            messages.indexOfLast { it is UserMessageUi && it.origin == UserMessageOrigin.Human }
+
         /**
          * 手动压缩 run 的结果与压缩事件共用同一条时间线标记：事件标记已携带压缩前后的
          * token 信息，成功时原样保留；仍在进行中、失败或事件缺失时才改写或补写。
@@ -986,7 +990,7 @@ internal class AgentRunMessageProjector(
             detail: String? = null,
             pendingUsage: TokenUsageUi? = null,
         ): List<AgentChatMessageUi> {
-            val turnStartIndex = messages.indexOfLast { it is UserMessageUi }
+            val turnStartIndex = usageSegmentStart(messages)
             val existingSegmentUsage = messages.indices.lastOrNull { index ->
                 index > turnStartIndex &&
                     messages[index] is AgentMessageUi &&
@@ -1062,7 +1066,7 @@ internal class AgentRunMessageProjector(
         ): List<AgentChatMessageUi> {
             val noticeId = "interrupted-$runId"
             val settled = pendingUsage?.takeUnless { it.isEmpty }
-            val turnStartIndex = messages.indexOfLast { it is UserMessageUi }
+            val turnStartIndex = usageSegmentStart(messages)
             val existingIndex = messages.indexOfLast { it.id == noticeId }
             val base = if (settled != null) {
                 messages.mapIndexed { index, message ->

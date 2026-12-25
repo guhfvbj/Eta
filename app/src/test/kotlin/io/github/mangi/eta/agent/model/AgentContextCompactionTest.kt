@@ -65,8 +65,9 @@ class AgentContextCompactionTest {
     )
 
     @Test
-    fun largeHistoryWithoutUsageDoesNotTriggerCompaction() {
+    fun largeResumedHistoryCompactsBeforeItsFirstRequestWithoutUsage() {
         val original = "历史事实".repeat(40_000)
+        var summaries = 0
         var requests = 0
         val result = AgentModelClient.complete(
             config,
@@ -74,14 +75,19 @@ class AgentContextCompactionTest {
             AgentModelClient.ToolExecutor { error("不应执行工具") },
             history = listOf(AgentModelClient.ConversationMessage("assistant", original)),
             provider = provider { request, _ ->
-                requests++
-                assertEquals(ProviderRequestPurpose.CHAT, request.purpose)
-                assertTrue(request.messages.toString().contains(original))
-                response("完成")
+                if (request.purpose == ProviderRequestPurpose.COMPACTION) {
+                    summaries++
+                    response("保留此前事实。")
+                } else {
+                    requests++
+                    assertTrue(summaries > 0)
+                    assertFalse(request.messages.toString().contains(original))
+                    response("完成")
+                }
             },
         )
         assertEquals(1, requests)
-        assertNull(result.contextSnapshot)
+        assertNotNull(result.contextSnapshot!!.lastContextTokens)
     }
 
     @Test
@@ -309,7 +315,7 @@ class AgentContextCompactionTest {
         messages += AgentMessage.userText("已完成的工具任务")
         val assistant = AgentMessage.Assistant(
             blocks = listOf(
-                AgentAssistantBlock.Thinking(thinking = "", signature = "STALE_SIGNATURE"),
+                AgentAssistantBlock.Thinking(thinking = "保留普通推理文本", signature = "STALE_SIGNATURE"),
                 AgentAssistantBlock.Text(text = "读取中"),
                 AgentAssistantBlock.ToolCall(id = "toolu_old", name = "device_info", argumentsJson = "{}"),
             ),
@@ -332,6 +338,8 @@ class AgentContextCompactionTest {
         assertTrue(compacted.toString().contains("新的问题"))
         // 热尾窗保留最近已完成的工具轮次原文（同时已剥离过期签名）；全量折叠（retainRecentTail=false）则将其一并折入摘要。
         assertTrue(compacted.toString().contains("toolu_old"))
+        assertTrue(compacted.toString().contains("保留普通推理文本"))
+        assertTrue(compacted.filterIsInstance<AgentMessage.Assistant>().all { it.replayState == null })
         val fullCompacted = AgentContextCompactor(
             config,
             provider { _, _ -> response("此前任务已完成。") },
@@ -368,7 +376,7 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun explicitOverflowFailsWithoutCompactionOrReplay() {
+    fun overflowAfterThinkingFailsWithoutCompactionOrReplay() {
         var normalRequests = 0
         var summaryRequests = 0
         val failure = assertThrows(AgentModelExecutionException::class.java) {
@@ -470,7 +478,7 @@ class AgentContextCompactionTest {
         val history = (1..4).flatMap { turn ->
             listOf(
                 AgentModelClient.ConversationMessage("user", "历史任务 $turn"),
-                AgentModelClient.ConversationMessage("assistant", "历史响应 $turn ".repeat(1500)),
+                AgentModelClient.ConversationMessage("assistant", "历史响应 $turn ".repeat(1_000)),
             )
         }
         val events = mutableListOf<AgentEvent>()
@@ -526,6 +534,17 @@ class AgentContextCompactionTest {
             provider = provider,
             sessionId = "stable-conv-session",
             assistantScreenContext = "PRIVATE_AUTOMATIC_SCREEN_CONTENT",
+            additionalTools = JSONArray().put(AgentConversationToolCatalog.schema()),
+            toolFilter = { tools ->
+                JSONArray(
+                    (0 until tools.length()).map(tools::getJSONObject).filter {
+                        it.getJSONObject("function").getString("name") in setOf(
+                            "get_current_context",
+                            AgentConversationToolCatalog.READ_HISTORY,
+                        )
+                    },
+                )
+            },
             onEvent = events::add,
         )
 
@@ -538,7 +557,7 @@ class AgentContextCompactionTest {
         assertFalse(compactionReq.messages.toString().contains("PRIVATE_OBS_IMAGE"))
         assertFalse(compactionReq.messages.toString().contains("PRIVATE_AUTOMATIC_SCREEN_CONTENT"))
         assertTrue(compactionReq.messages.toString().contains("历史任务 1"))
-        // 热尾窗保留当前未答完的活跃轮次与刚执行的工具结果，压缩请求只折叠此前已完成的旧前缀。
+        // The active turn and its tool results stay together outside the summarized prefix.
         assertFalse(compactionReq.messages.toString().contains("当前问题"))
         assertEquals(
             AgentUserTurnOrigin.COMPACTION_PROMPT,
@@ -798,6 +817,36 @@ class AgentContextCompactionTest {
         assertEquals("fold-1", outcome.archiveId)
         assertTrue(isolatedPromptText.contains("已省略"))
         assertTrue(isolatedPromptText.length < giantToolOutput.length)
+    }
+
+    @Test
+    fun cachedSummaryEchoingFrozenRecallFallsBackWithoutPersistingMemory() {
+        val messages = typedHistory()
+        val original = messages[1] as AgentMessage.User
+        val recall = "private recall reserved for the provider request"
+        messages[1] = original.copy(openVikingContext = recall, screenContext = "automatic screen capture")
+        var attempts = 0
+        val outcome = AgentContextCompactor(
+            config = config,
+            controller = AgentRunController(),
+            enableCacheReuse = true,
+            provider = provider { request, _ ->
+                val input = request.messages.toString()
+                assertFalse(input.contains("automatic screen capture"))
+                if (++attempts == 1) {
+                    assertTrue(input.contains(recall))
+                    response(recall)
+                } else {
+                    assertFalse(input.contains(recall))
+                    assertTrue(request.tools.isEmpty())
+                    response("Kept the conversation facts.")
+                }
+            },
+        ).compactWithOutcome(messages, 1)
+        assertEquals(2, attempts)
+        assertEquals("Kept the conversation facts.", outcome.summaryText)
+        assertFalse(outcome.messages.toString().contains(recall))
+        assertEquals(original.plainText(), (messages[1] as AgentMessage.User).plainText())
     }
 
     private fun history() = (1..6).flatMap { turn ->

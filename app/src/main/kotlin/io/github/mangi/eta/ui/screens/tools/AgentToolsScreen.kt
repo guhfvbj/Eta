@@ -1,6 +1,5 @@
 package io.github.mangi.eta.ui.screens.tools
 
-import android.content.SharedPreferences
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,7 +22,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +42,7 @@ import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.ui.state.rememberDeviceCapabilities
+import io.github.mangi.eta.ui.state.rememberLocalAgentSetting
 import io.github.mangi.eta.ui.components.PageBottomSpacer
 import io.github.mangi.eta.ui.components.PageScaffold
 import io.github.mangi.eta.ui.components.PreferenceGroupItem
@@ -54,6 +52,7 @@ import io.github.mangi.eta.ui.model.AgentToolsAction
 import io.github.mangi.eta.ui.model.AgentToolsUiState
 import io.github.mangi.eta.ui.model.ToolGroupUi
 import io.github.mangi.eta.ui.model.projectToolGroups
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -72,7 +71,7 @@ import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
 
-private const val ALL_GROUP_FILTER = "__all__"
+internal const val ALL_GROUP_FILTER = "__all__"
 
 @Composable
 fun AgentToolsScreen(
@@ -80,32 +79,14 @@ fun AgentToolsScreen(
     onAction: (AgentToolsAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    remember(context.applicationContext) {
-        Prefs.initLocal(context)
-        true
-    }
-    val localPrefs = remember { Prefs.localAgentPreferences() }
-    var disabledTools by remember { mutableStateOf(Prefs.disabledTools(localPrefs)) }
-    DisposableEffect(localPrefs) {
-        val target = localPrefs ?: return@DisposableEffect onDispose {}
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { changed, key ->
-            if (key == Prefs.Keys.AGENT_DISABLED_TOOLS_JSON) {
-                disabledTools = Prefs.disabledTools(changed)
-            }
-        }
-        target.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { target.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    val setToolEnabled: (String, Boolean) -> Unit = { toolId, enabled ->
-        disabledTools = Prefs.applyToolToggle(disabledTools, listOf(toolId), enabled)
-        Prefs.setToolEnabled(toolId, enabled, EtaApp.serviceInstance)
-    }
-
+    val storedTools by rememberLocalAgentSetting(Prefs.Keys.AGENT_DISABLED_TOOLS_JSON, Prefs::disabledTools)
+    val disabledTools = storedTools.orEmpty()
+    val coroutineScope = rememberCoroutineScope()
+    val writes = remember { Dispatchers.IO.limitedParallelism(1) }
     val setGroupEnabled: (Collection<String>, Boolean) -> Unit = { toolIds, enabled ->
-        disabledTools = Prefs.applyToolToggle(disabledTools, toolIds, enabled)
-        Prefs.setToolsEnabled(toolIds, enabled, EtaApp.serviceInstance)
+        coroutineScope.launch(writes) {
+            Prefs.setToolsEnabled(toolIds, enabled, EtaApp.serviceInstance)
+        }
     }
 
     val capabilities = rememberDeviceCapabilities()
@@ -113,7 +94,6 @@ fun AgentToolsScreen(
     var selectedGroupId by rememberSaveable { mutableStateOf(ALL_GROUP_FILTER) }
     val currentListState = rememberLazyListState()
     val allListState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = if (showAll) 1 else 0, pageCount = { 2 })
     val currentPage by remember { derivedStateOf { pagerState.currentPage } }
     val currentTopBarState = rememberTopAppBarState()
@@ -267,7 +247,7 @@ fun AgentToolsScreen(
                             ToolSwitchRow(
                                 tool = tool,
                                 checked = Prefs.isToolEnabledInSet(tool.id, disabledTools),
-                                onCheckedChange = { enabled -> setToolEnabled(tool.id, enabled) },
+                                onCheckedChange = { enabled -> setGroupEnabled(listOf(tool.id), enabled) },
                                 rootGranted = capabilities.root.isGranted,
                                 capabilities = capabilities.tools,
                                 onAction = onAction,
@@ -305,6 +285,15 @@ private fun ToolCategoryFilterStrip(
         }
     }
 
+    ToolCategoryFilterStrip(chips, selectedGroupId, onSelectGroup)
+}
+
+@Composable
+internal fun ToolCategoryFilterStrip(
+    chips: List<Pair<String, String>>,
+    selectedGroupId: String,
+    onSelectGroup: (String) -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()

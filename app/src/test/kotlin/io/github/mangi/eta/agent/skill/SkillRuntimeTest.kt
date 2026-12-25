@@ -11,6 +11,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNoException
 import org.junit.Before
 import org.junit.Rule
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
@@ -114,6 +116,7 @@ class SkillRuntimeTest {
         assertTrue(parsed?.frontmatter?.get("description").orEmpty().isNotBlank())
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun scanAndDeleteNeverFollowSkillDirectorySymlinkOutsideRoot() {
         val skillsRoot = temporaryFolder.newFolder("symlink-skills")
@@ -141,6 +144,7 @@ class SkillRuntimeTest {
         assertTrue(externalSkill.readText().contains("Must remain outside"))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun scanRejectsSymlinkedSkillFileAndNormalDeleteUsesPrivateBackupFlow() {
         val skillsRoot = temporaryFolder.newFolder("delete-skills")
@@ -189,6 +193,7 @@ class SkillRuntimeTest {
         )
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun builtinCleanupUnlinksDirectorySymlinkWithoutDeletingExternalContent() {
         val skillsRoot = temporaryFolder.newFolder("builtin-link-skills")

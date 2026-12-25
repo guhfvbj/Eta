@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.provider.gemini
 
+import io.github.mangi.eta.agent.prompt.AgentRequestSnapshot
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
@@ -31,6 +32,7 @@ internal object VertexGenerateContentProvider : AgentProviderClient {
         runController: AgentRunController,
         onEvent: (ProviderEvent) -> Unit,
     ): ProviderResponse {
+        AgentRequestSnapshot.capture(request)
         val config = request.effectiveConfig
         val headers = Headers.Builder()
             .apply {
@@ -47,7 +49,9 @@ internal object VertexGenerateContentProvider : AgentProviderClient {
         )
         val payload = VertexGenerateContentRequest.build(
             config, request.messages, request.effectiveTools, request.purpose, request.toolResultImages,
-        ).toString()
+        ).also { body ->
+            request.capOutputTokens(body.optJSONObject("generationConfig"), "maxOutputTokens", "max_output_tokens")
+        }.toString()
         val httpRequest = Request.Builder()
             .url(url)
             .headers(headers)

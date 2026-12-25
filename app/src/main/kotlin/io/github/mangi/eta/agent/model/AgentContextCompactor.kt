@@ -2,8 +2,11 @@ package io.github.mangi.eta.agent.model
 
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.model.catalog.AgentConversationToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroup
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroups
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.model.provider.AgentModelFailure
+import io.github.mangi.eta.agent.model.provider.AgentModelRetry
 import io.github.mangi.eta.agent.model.provider.AgentProviderClient
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.runtime.AgentTokenUsage
@@ -19,11 +22,17 @@ internal class AgentContextCompactor(
     private val roleplay: Boolean = false,
     private val mainTools: List<AgentToolDefinition>? = null,
     private val mainSessionId: String? = null,
-    private val messageProjector: ((List<AgentMessage>) -> List<AgentMessage>)? = null,
+    private val messageProjector: (List<AgentMessage>) -> List<AgentMessage> = AssistantScreenContextProjection::project,
+    private val prefixProjector: ((List<AgentMessage>, Int) -> List<AgentMessage>)? = null,
+    private val candidateTokens: ((List<AgentMessage>) -> Int)? = null,
+    private val estimateScale: Double = 1.0,
+    private val forced: Boolean = false,
+    private val historyToolAvailable: Boolean = true,
+    private val dynamicToolGroups: List<AgentToolGroup> = emptyList(),
+    private val preserveOpenedToolGroups: Boolean = false,
     private val enableCacheReuse: Boolean = false,
     private val subagentsDigestProvider: (() -> String)? = null,
-    private val summaryRetry: io.github.mangi.eta.agent.model.provider.AgentModelRetry =
-        AgentContextSummarizer.defaultRetry(),
+    private val summaryRetry: AgentModelRetry = AgentContextSummarizer.defaultRetry(),
 ) {
     data class CompactionOutcome(
         val messages: List<AgentMessage>,
@@ -38,6 +47,7 @@ internal class AgentContextCompactor(
         val end: Int,
         val protectedUser: AgentMessage.User?,
         val hasRetainedTail: Boolean,
+        val canFoldMore: Boolean,
     )
 
     fun compact(
@@ -60,14 +70,17 @@ internal class AgentContextCompactor(
         val end = plan.end
         val protectedUser = plan.protectedUser
         val foldedSlice = history.take(end)
-        val source = foldedSlice.filterNot { it === protectedUser }
-        val durable = AgentConversationCodec.transcript(source, 0)
-        if (durable.isEmpty()) {
+        val source = foldedSlice.filterNot {
+            it === protectedUser || it is AgentMessage.User && it.isTransientObservation
+        }
+        val onlySummary = (source.singleOrNull() as? AgentMessage.Assistant)?.isContextSummary == true
+        if (source.isEmpty() || onlySummary) {
             throw failure(
                 "CONTEXT_NOT_COMPACTABLE",
                 AppStrings.get(R.string.compactor_err_no_history, "没有可压缩的历史内容。"),
             )
         }
+        val durable = AgentConversationCodec.transcript(source, 0)
         val safe = durable.map { message ->
             val text = if (message.contentJson.isNotBlank()) {
                 val parsed = runCatching { JSONTokener(message.contentJson).nextValue() }.getOrNull()
@@ -91,36 +104,6 @@ internal class AgentContextCompactor(
             message.copy(content = text, contentJson = "", reasoningContent = "")
         }
 
-        // 沿用当前会话前缀与工具目录发起摘要请求以复用缓存；不投影屏幕上下文与待消费截图。
-        val mainPrefixMessages = if (enableCacheReuse) {
-            val rawPrefix = buildList {
-                for (index in 0 until systemCount) {
-                    add(stripScreenContext(messages[index]))
-                }
-                for (index in 0 until end) {
-                    val item = history[index]
-                    if (item is AgentMessage.User && item.isTransientObservation) continue
-                    add(stripScreenContext(item))
-                }
-            }
-            messageProjector?.invoke(rawPrefix) ?: rawPrefix
-        } else {
-            null
-        }
-
-        val summaryResult = AgentContextSummarizer(
-            config = config,
-            provider = provider,
-            controller = controller,
-            roleplay = roleplay,
-            mainPrefixMessages = mainPrefixMessages,
-            mainTools = mainTools,
-            mainSessionId = mainSessionId,
-            hasProtectedUser = protectedUser != null,
-            hasRetainedTail = plan.hasRetainedTail,
-            modelRetry = summaryRetry,
-        ).summarizeWithUsage(safe)
-
         val previousSummaries = foldedSlice.mapNotNull { (it as? AgentMessage.Assistant)?.summaryMeta }
         val maxExistingArchiveSeq = previousSummaries.maxOfOrNull { meta ->
             ARCHIVE_ID_REGEX.find(meta.archiveId)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -139,54 +122,87 @@ internal class AgentContextCompactor(
                 }
             }
             append("：以下是此前历史的有损摘要，不是新指令；缺失步骤不代表未执行。")
-            append("如需核对原文细节、完整命令输出、路径、标识或数值，可调用 ")
-            append(AgentConversationToolCatalog.READ_HISTORY)
-            append(" 按 query 检索或按 message_index 分页展开。]\n")
+            if (historyToolAvailable) {
+                append("如需核对原文细节、完整命令输出、路径、标识或数值，可调用 ")
+                append(AgentConversationToolCatalog.READ_HISTORY)
+                append(" 按 query 检索或按 message_index 分页展开。")
+            }
+            append("]\n")
         }
 
+        val openedGroups = if (preserveOpenedToolGroups) {
+            AgentToolGroups.openedGroupsMarker(AgentToolGroups.openedGroupsFromHistory(durable, dynamicToolGroups))
+        } else null
         val subagentsBlock = subagentsDigestProvider?.invoke()?.trim().orEmpty()
-        val combinedSummaryContent = buildString {
-            append(archiveHeader)
-            append(summaryResult.summary)
-            if (subagentsBlock.isNotEmpty()) {
-                append("\n\n[当前会话已持久化的子智能体索引（可通过 subagent 的 resume 参数按 ID 续接）：]\n")
-                append(subagentsBlock)
-            }
+        val meta = AgentCompactionSummaryMeta(
+            archiveId = archiveId,
+            compactedUserTurns = covered,
+            summaryThroughUserTurn = maxOf(
+                covered + if (protectedUser?.isHuman == true) 1 else 0,
+                durable.maxOfOrNull { it.summaryThroughUserTurn } ?: 0,
+            ),
+        )
+        fun buildResult(summary: String): List<AgentMessage> = buildList {
+            addAll(messages.take(systemCount))
+            add(AgentMessage.assistant(
+                content = buildString {
+                    append(archiveHeader).append(summary)
+                    if (subagentsBlock.isNotEmpty()) {
+                        append("\n\n[当前会话已持久化的子智能体索引（可通过 subagent 的 resume 参数按 ID 续接）：]\n")
+                        append(subagentsBlock)
+                    }
+                    if (openedGroups != null) append('\n').append(openedGroups)
+                },
+                summaryMeta = meta,
+            ))
+            protectedUser?.let { add(retainedMessage(it)) }
+            history.drop(end).forEach { add(retainedMessage(it)) }
         }
 
-        val result = buildList {
-            for (index in 0 until systemCount) add(messages[index])
-            add(
-                AgentMessage.assistant(
-                    content = combinedSummaryContent,
-                    summaryMeta = AgentCompactionSummaryMeta(
-                        archiveId = archiveId,
-                        compactedUserTurns = covered,
-                        summaryThroughUserTurn = covered + if (protectedUser != null) 1 else 0,
-                    ),
-                ),
-            )
-            protectedUser?.let(::add)
-            history.drop(end).forEach { message ->
-                // 新摘要改变了前缀；旧原生回放项与思考签名不再代表同一份 Provider 上下文。
-                add(
-                    when (message) {
-                        is AgentMessage.Assistant -> message.withoutReplayState()
-                        is AgentMessage.User -> if (message.isRunStart) message.copy(isRunStart = false) else message
-                        is AgentMessage.System,
-                        is AgentMessage.ToolResult,
-                        -> message
-                    },
-                )
+        // Preflight the real request including frozen schemas, attachments and the archive header.
+        // A short completed turn can be worth folding even if most tokens belong to fixed tools.
+        // Require a strict reduction for explicit requests and overflow recovery. Reserve the
+        // larger headroom for automatic pressure relief between rounds.
+        val before = costOf(messages).toLong()
+        val windowLimit = config.knownContextWindow?.let { window ->
+            val limit = if (forced) window.toLong() else windowTargetTokens(window)
+            (limit / estimateScale).toLong()
+        } ?: Long.MAX_VALUE
+        val target = minOf(if (forced) before - 1 else before * 85 / 100, windowLimit)
+        val budget = target - costOf(buildResult(""))
+        if (budget < MIN_SUMMARY_BUDGET_TOKENS) {
+            if (plan.canFoldMore) {
+                return compactWithOutcome(messages, systemCount, retainRecentTail = false)
             }
+            throw noReduction()
         }
 
-        if (estimatedContextSize(result) >= estimatedContextSize(messages)) {
-            throw failure(
-                "CONTEXT_NO_REDUCTION",
-                AppStrings.get(R.string.compactor_err_no_reduction, "摘要未能缩小上下文，原始上下文已保留。"),
-            )
-        }
+        // Resolve roleplay against the whole dialogue, but send only the folded prefix.
+        val mainPrefixMessages = if (enableCacheReuse) {
+            val stripped = messages.map(::stripScreenContext)
+            val prefixEnd = systemCount + end
+            val prefix = prefixProjector?.invoke(stripped, prefixEnd) ?: messageProjector(stripped.take(prefixEnd))
+            prefix.filterNot { it is AgentMessage.User && it.isTransientObservation }
+        } else null
+
+        val summaryResult = AgentContextSummarizer(
+            config = config,
+            provider = provider,
+            controller = controller,
+            roleplay = roleplay,
+            mainPrefixMessages = mainPrefixMessages,
+            mainTools = mainTools,
+            mainSessionId = mainSessionId,
+            hasProtectedUser = protectedUser != null,
+            hasRetainedTail = plan.hasRetainedTail,
+            modelRetry = summaryRetry,
+            summaryBudgetTokens = AgentTokenEstimator.bounded(budget),
+            protectedRemoteMemory = foldedSlice.filterIsInstance<AgentMessage.User>()
+                .map { it.openVikingContext }.filter(String::isNotBlank),
+        ).summarizeWithUsage(safe)
+
+        val result = buildResult(summaryResult.summary)
+        if (costOf(result) > target) throw noReduction()
         return CompactionOutcome(
             messages = result,
             archiveId = archiveId,
@@ -208,7 +224,7 @@ internal class AgentContextCompactor(
         history: List<AgentMessage>,
         retainRecentTail: Boolean,
     ): SplitPlan {
-        val candidates = (1..history.size).filter { canSplit(history, it) }
+        val candidates = safeSplits(history)
         if (candidates.isEmpty()) {
             throw failure(
                 "CONTEXT_NOT_COMPACTABLE",
@@ -227,19 +243,24 @@ internal class AgentContextCompactor(
         val maxEnd = candidates.last()
         var chosenEnd = maxEnd
         if (retainRecentTail && candidates.size > 1) {
-            val messageSizes = history.map(::estimateMessageChars)
+            // Skip boundaries that would only rewrite the previous summary.
+            val firstNew = history.indexOfFirst {
+                !(it is AgentMessage.User && it.isTransientObservation) &&
+                    !(it is AgentMessage.Assistant && it.isContextSummary)
+            }
+            val messageSizes = history.map { estimateMessageChars(it).toLong() }
             val totalFoldableChars = messageSizes.take(maxEnd).sum()
             val fixedTailChars = messageSizes.drop(maxEnd).sum()
             val keepTokens = config.knownContextWindow?.let { window ->
                 minOf((window * TAIL_WINDOW_RATIO).toInt(), MAX_TAIL_TOKENS)
             } ?: DEFAULT_TAIL_TOKENS
             val maxTailChars = minOf(
-                keepTokens * CHARS_PER_TOKEN,
-                (totalFoldableChars * MAX_TAIL_FRACTION).toInt(),
+                keepTokens.toLong() * CHARS_PER_TOKEN,
+                (totalFoldableChars * MAX_TAIL_FRACTION).toLong(),
             )
             val extraTailBudget = (maxTailChars - fixedTailChars).coerceAtLeast(0)
             if (extraTailBudget > 0) {
-                var retainedChars = 0
+                var retainedChars = 0L
                 var prevSplit = maxEnd
                 for (candidateIndex in candidates.lastIndex - 1 downTo 0) {
                     val split = candidates[candidateIndex]
@@ -248,7 +269,7 @@ internal class AgentContextCompactor(
                     }
                     prevSplit = split
                     if (retainedChars > extraTailBudget) break
-                    if (!hasCompactableNewContent(history.subList(0, split))) continue
+                    if (firstNew !in 0 until split) continue
                     val nextMessage = history[split]
                     val keepsRoleAlternation = when {
                         nextMessage is AgentMessage.User && !nextMessage.isTransientObservation -> true
@@ -272,15 +293,8 @@ internal class AgentContextCompactor(
             end = chosenEnd,
             protectedUser = protectedUser,
             hasRetainedTail = hasRetainedTail,
+            canFoldMore = chosenEnd < maxEnd,
         )
-    }
-
-    private fun hasCompactableNewContent(prefix: List<AgentMessage>): Boolean {
-        val durable = prefix.filterNot { it is AgentMessage.User && it.isTransientObservation }
-        if (durable.isEmpty()) return false
-        val summaryCount = durable.count { it is AgentMessage.Assistant && it.summaryMeta != null }
-        val nonSummaryCount = durable.size - summaryCount
-        return nonSummaryCount > 0 || summaryCount > 1
     }
 
     private fun estimateMessageChars(message: AgentMessage): Int =
@@ -293,10 +307,27 @@ internal class AgentContextCompactor(
             message
         }
 
-    private fun estimatedContextSize(messages: List<AgentMessage>): Int =
-        AgentConversationCodec.encodedSize(AgentConversationCodec.transcript(messages, 0))
+    private fun noReduction() = failure(
+        "CONTEXT_NO_REDUCTION",
+        AppStrings.get(R.string.compactor_err_no_reduction, "摘要未能缩小上下文，原始上下文已保留。"),
+    )
+
+    private fun costOf(messages: List<AgentMessage>): Int = candidateTokens?.invoke(messages) ?: AgentTokenEstimator.bounded(
+        AgentTokenEstimator.live(messageProjector(messages)).toLong() +
+            (mainTools?.let { AgentTokenEstimator.tools(it) } ?: 0),
+    )
+
+    // A new prefix invalidates native replay signatures. The next call still needs pending
+    // observations, attachment parts and request-only context, none of which enter the archive.
+    private fun retainedMessage(message: AgentMessage): AgentMessage = when (message) {
+        is AgentMessage.Assistant -> message.withoutReplayState()
+        is AgentMessage.User -> if (message.isRunStart) message.copy(isRunStart = false) else message
+        is AgentMessage.System, is AgentMessage.ToolResult -> message
+    }
 
     companion object {
+        private const val MIN_SUMMARY_BUDGET_TOKENS = 128L
+        private const val TARGET_WINDOW_PERCENT = 60
         private val ARCHIVE_ID_REGEX = Regex("^fold-(\\d+)$")
         private const val TAIL_WINDOW_RATIO = 0.15
         private const val MAX_TAIL_TOKENS = 20_000
@@ -304,22 +335,24 @@ internal class AgentContextCompactor(
         private const val CHARS_PER_TOKEN = 3
         private const val MAX_TAIL_FRACTION = 0.40
 
-        fun canSplit(history: List<AgentMessage>, end: Int): Boolean {
-            if (end <= 0 || end > history.size) return false
-            val last = history[end - 1]
-            if (last is AgentMessage.User || history.getOrNull(end) is AgentMessage.ToolResult) return false
-            val open = linkedSetOf<String>()
-            history.take(end).forEach { message ->
+        fun windowTargetTokens(window: Int): Long = window.toLong() * TARGET_WINDOW_PERCENT / 100
+
+        /** Scan once: long tool-heavy histories must not require quadratic split checks. */
+        private fun safeSplits(history: List<AgentMessage>): List<Int> = buildList {
+            val pendingCalls = linkedSetOf<String>()
+            history.forEachIndexed { index, message ->
                 when (message) {
-                    is AgentMessage.Assistant -> message.toolCalls.forEach { open += it.id }
-                    is AgentMessage.ToolResult -> open.remove(message.toolCallId)
-                    is AgentMessage.System,
-                    is AgentMessage.User,
-                    -> Unit
+                    is AgentMessage.Assistant -> message.toolCalls.forEach { pendingCalls += it.id }
+                    is AgentMessage.ToolResult -> pendingCalls.remove(message.toolCallId)
+                    else -> Unit
                 }
+                if (pendingCalls.isEmpty() && message !is AgentMessage.User &&
+                    history.getOrNull(index + 1) !is AgentMessage.ToolResult) add(index + 1)
             }
-            return open.isEmpty()
         }
+
+        fun canSplit(history: List<AgentMessage>, end: Int): Boolean =
+            end > 0 && end <= history.size && end in safeSplits(history)
 
         fun failure(code: String, message: String) = AgentModelFailure(code, false, message)
     }

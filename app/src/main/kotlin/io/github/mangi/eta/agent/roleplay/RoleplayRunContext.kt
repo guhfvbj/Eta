@@ -24,7 +24,9 @@ internal data class RoleplayRunContext(
         AgentMessage.system(personaPrompt("", ""), isCharacterPersona = true)
 
     /** 世界书与深度提示只投影到当前请求，不写入 transcript 或覆盖历史。 */
-    fun projectMessages(source: List<AgentMessage>): List<AgentMessage> {
+    fun projectMessages(source: List<AgentMessage>, prefixEnd: Int? = null): List<AgentMessage> {
+        // Resolve the worldbook and depth position from the whole dialogue even for a cache prefix.
+        val end = prefixEnd ?: source.size
         val conversationText = source.filter(::isDialogue).map(::dialogueText)
         val worldbook = CharacterWorldbook.resolve(
             card = card,
@@ -32,7 +34,7 @@ internal data class RoleplayRunContext(
             inputTokenBudget = contextWindow ?: AgentMemoryContextBuilder.DEFAULT_CONTEXT_WINDOW,
             estimateTokens = { CharacterWorldbook.estimateEntryTokens(expand(it)) },
         )
-        val projected = source.map { message ->
+        val projected = source.take(end).map { message ->
             if (message is AgentMessage.System && message.isCharacterPersona) {
                 message.copy(
                     content = personaPrompt(worldbook.beforeCharacter, worldbook.afterCharacter),
@@ -43,18 +45,20 @@ internal data class RoleplayRunContext(
             }
         }.toMutableList()
         card.depthPrompt?.takeIf { it.prompt.isNotBlank() }?.let { depth ->
-            val dialogueIndices = projected.indices.filter { isDialogue(projected[it]) }
+            val dialogueIndices = source.indices.filter { isDialogue(source[it]) }
             val index = if (depth.depth <= 0) {
-                projected.size
+                source.size
             } else {
-                dialogueIndices.getOrNull((dialogueIndices.size - depth.depth).coerceAtLeast(0)) ?: projected.size
+                dialogueIndices.getOrNull((dialogueIndices.size - depth.depth).coerceAtLeast(0)) ?: source.size
             }
             val depthMessage = when (depth.role) {
                 "user" -> AgentMessage.userText(expand(depth.prompt))
                 "assistant" -> AgentMessage.assistant(content = expand(depth.prompt))
                 else -> AgentMessage.system(expand(depth.prompt))
             }
-            projected.add(index, depthMessage)
+            if (prefixEnd == null || index < end || depthMessage is AgentMessage.System) {
+                projected.add(minOf(index, end), depthMessage)
+            }
         }
         if (card.postHistoryInstructions.isNotBlank()) {
             projected += AgentMessage.system(
@@ -62,7 +66,7 @@ internal data class RoleplayRunContext(
                     expand(card.postHistoryInstructions),
             )
         }
-        return projected.toList()
+        return if (prefixEnd == null) projected.toList() else projected.filterNot { it is AgentMessage.User && it.isTransientObservation }
     }
 
     private fun expand(text: String): String = CharacterMacros.expand(
@@ -72,7 +76,7 @@ internal data class RoleplayRunContext(
 
     private fun isDialogue(message: AgentMessage): Boolean =
         when (message) {
-            is AgentMessage.User -> !message.isTransientObservation && dialogueText(message).isNotBlank()
+            is AgentMessage.User -> message.isHuman && dialogueText(message).isNotBlank()
             is AgentMessage.Assistant ->
                 !message.isContextSummary && message.toolCalls.isEmpty() && dialogueText(message).isNotBlank()
             is AgentMessage.System,

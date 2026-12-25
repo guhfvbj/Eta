@@ -60,6 +60,8 @@ import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
 import io.github.mangi.eta.ui.model.ToolSummaryMessageUi
+import io.github.mangi.eta.ui.model.UserMessageOrigin
+import io.github.mangi.eta.ui.model.UserMessageUi
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -275,6 +277,17 @@ private fun AgentWorkStepNode(
                     onOpenBrowser = onOpenBrowser,
                     showBrowserShortcut = message.id == currentBrowserMessageId,
                 )
+            }
+
+            is UserMessageUi -> if (message.origin == UserMessageOrigin.BackgroundJob) {
+                val notice = remember(message.content) { parseBackgroundJobNotice(message.content) }
+                WorkTimelineNode(
+                    icon = iconForTool("terminal_job"),
+                    tone = if (notice.failed) WorkNodeTone.Failed else WorkNodeTone.Done,
+                    isLast = isLast,
+                ) {
+                    BackgroundJobNoticeRow(message = message, notice = notice)
+                }
             }
 
             is ThinkingMessageUi -> WorkTimelineNode(

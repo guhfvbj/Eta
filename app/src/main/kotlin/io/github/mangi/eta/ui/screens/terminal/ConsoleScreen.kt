@@ -1,13 +1,16 @@
 package io.github.mangi.eta.ui.screens.terminal
 
 import androidx.compose.animation.core.updateTransition
+import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,7 +27,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -37,14 +39,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.terminal.TerminalKey
 import io.github.mangi.eta.agent.terminal.TerminalModifiers
@@ -59,6 +64,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Computer
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 终端入口：PTY 可用时默认进入交互式控制台，块式终端作为“跑一条命令看结果”的简洁模式。 */
@@ -116,22 +123,26 @@ internal fun ConsoleScreen(
     val terminalState by terminalStore.uiState.collectAsStateWithLifecycle()
     var showTasks by remember { mutableStateOf(false) }
     var showSessions by remember { mutableStateOf(false) }
-    var composing by remember { mutableStateOf("") }
-    var followTrigger by remember { mutableIntStateOf(0) }
+    var composing by remember(state.activeSessionId) { mutableStateOf("") }
+    var followTrigger by remember(state.activeSessionId) { mutableIntStateOf(0) }
+    var selection by remember(state.activeSessionId) { mutableStateOf<ConsoleGridSelection?>(null) }
     val modifierKeys = remember { ConsoleModifierKeys() }
     val keyboard = remember { ConsoleKeyboardController() }
     val keyboardVisible = WindowInsets.isImeVisible
     val clipboard = LocalClipboard.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val inputSink = remember(store, modifierKeys) {
+    val inputSink = remember(store, modifierKeys, state.activeSessionId) {
         object : ConsoleInputSink {
             override fun onText(text: String, modifiers: TerminalModifiers) {
+                if (selection != null || text.isEmpty()) return
                 followTrigger += 1
                 store.sendText(text, modifierKeys.consume(modifiers))
             }
 
             override fun onKey(key: TerminalKey, modifiers: TerminalModifiers) {
+                if (selection != null) return
                 followTrigger += 1
                 store.sendKey(key, modifierKeys.consume(modifiers))
             }
@@ -141,6 +152,7 @@ internal fun ConsoleScreen(
             }
         }
     }
+    BackHandler(enabled = selection != null) { selection = null }
     LaunchedEffect(keyboard) { keyboard.show() }
     val themeForeground = MiuixTheme.colorScheme.onSurface
     val themeBackground = MiuixTheme.colorScheme.surface
@@ -174,13 +186,23 @@ internal fun ConsoleScreen(
             state = state,
             composing = composing,
             followTrigger = followTrigger,
+            selection = selection,
+            onStartSelection = {
+                selection = it
+                composing = ""
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                keyboard.hide()
+            },
+            onMoveSelection = { range -> selection = selection?.copy(range = range) },
+            onDismissSelection = { selection = null },
+            onTap = keyboard::show,
+            onScroll = store::sendScroll,
             onGridSize = { cols, rows -> store.open(state.environment, cols, rows) },
             onReconnect = store::reconnect,
             onOpenEnvironment = onOpenEnvironment,
             modifier = Modifier
                 .weight(1f)
-                .consoleTextInput(inputSink, keyboard)
-                .pointerInput(keyboard) { detectTapGestures { keyboard.show() } },
+                .consoleTextInput(inputSink, keyboard),
         )
         Box(
             modifier = Modifier
@@ -188,24 +210,41 @@ internal fun ConsoleScreen(
                 .height(0.5.dp)
                 .background(MiuixTheme.colorScheme.dividerLine),
         )
-        ConsoleKeyBar(
-            modifierKeys = modifierKeys,
-            keyboardVisible = keyboardVisible,
-            onKey = { inputSink.onKey(it, TerminalModifiers.NONE) },
-            onText = { inputSink.onText(it, TerminalModifiers.NONE) },
-            onPaste = {
-                scope.launch {
-                    val clip = clipboard.getClipEntry()?.clipData ?: return@launch
-                    val text = (0 until clip.itemCount)
-                        .joinToString("") { clip.getItemAt(it).coerceToText(context) }
-                    if (text.isNotEmpty()) {
-                        followTrigger += 1
-                        store.paste(text)
+        val selected = selection
+        if (selected != null) {
+            ConsoleSelectionBar(
+                onCopy = {
+                    val text = selected.range.text(selected.frame.lines)
+                    selection = null
+                    scope.launch {
+                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(null, text)))
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                     }
-                }
-            },
-            onToggleKeyboard = { if (keyboardVisible) keyboard.hide() else keyboard.show() },
-        )
+                },
+                onSelectAll = { selection = selected.copy(range = ConsoleSelectionRange.all(selected.frame.lines)) },
+                onCancel = { selection = null },
+            )
+        } else {
+            ConsoleKeyBar(
+                modifierKeys = modifierKeys,
+                keyboardVisible = keyboardVisible,
+                onKey = { inputSink.onKey(it, TerminalModifiers.NONE) },
+                onText = { inputSink.onText(it, TerminalModifiers.NONE) },
+                onPaste = {
+                    val sessionId = state.activeSessionId
+                    scope.launch {
+                        val clip = clipboard.getClipEntry()?.clipData ?: return@launch
+                        val text = (0 until clip.itemCount)
+                            .joinToString("") { clip.getItemAt(it).coerceToText(context) }
+                        if (text.isNotEmpty() && selection == null && store.uiState.value.activeSessionId == sessionId) {
+                            followTrigger += 1
+                            store.paste(text)
+                        }
+                    }
+                },
+                onToggleKeyboard = { if (keyboardVisible) keyboard.hide() else keyboard.show() },
+            )
+        }
     }
 
     DaemonTasksDialog(
@@ -246,6 +285,12 @@ private fun ConsoleGrid(
     state: ConsoleUiState,
     composing: String,
     followTrigger: Int,
+    selection: ConsoleGridSelection?,
+    onStartSelection: (ConsoleGridSelection) -> Unit,
+    onMoveSelection: (ConsoleSelectionRange) -> Unit,
+    onDismissSelection: () -> Unit,
+    onTap: () -> Unit,
+    onScroll: (up: Boolean, col: Int, row: Int, steps: Int) -> Unit,
     onGridSize: (cols: Int, rows: Int) -> Unit,
     onReconnect: () -> Unit,
     onOpenEnvironment: () -> Unit,
@@ -262,35 +307,49 @@ private fun ConsoleGrid(
             foreground = colors.onSurface,
             background = colors.surface,
             composing = colors.primary,
+            selection = colors.primary.copy(alpha = 0.28f),
         )
     }
     val currentOnGridSize by rememberUpdatedState(onGridSize)
     val hasSession by rememberUpdatedState(state.activeSessionId != null)
+    val selecting = selection != null
+    val frame = selection?.frame ?: state.frame
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val cols = with(density) { ((maxWidth - GRID_HORIZONTAL_PADDING * 2).toPx() / metrics.width).toInt() }
         val rows = with(density) { (maxHeight.toPx() / metrics.height).toInt() }
-        LaunchedEffect(cols, rows) {
-            if (cols <= 0 || rows <= 0) return@LaunchedEffect
+        LaunchedEffect(cols, rows, state.environment, selecting) {
+            // Hiding the IME for selection should not resize the live TUI mid-gesture.
+            if (cols <= 0 || rows <= 0 || selecting) return@LaunchedEffect
             if (hasSession) delay(RESIZE_SETTLE_MS)
             currentOnGridSize(cols, rows)
         }
 
-        val frame = state.frame
         val disconnected = state.exited || state.failMessage != null
         key(state.activeSessionId) {
-            val listState = rememberLazyListState(
-                initialFirstVisibleItemIndex = frame.lines.lastIndex.coerceAtLeast(0),
+            // The alternate buffer is a separate viewport. Leave the main scrollback anchored as it was.
+            val mainListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = if (frame.altScreenActive) 0 else frame.lines.lastIndex.coerceAtLeast(0),
             )
-            val autoFollow = rememberTerminalAutoFollow(listState = listState, contentKey = frame)
+            val altListState = rememberLazyListState()
+            val listState = if (frame.altScreenActive) altListState else mainListState
+            val autoFollow = rememberTerminalAutoFollow(
+                listState = mainListState,
+                contentKey = frame.takeUnless { it.altScreenActive },
+            )
+            val bottomPadding = if (selection != null && !frame.altScreenActive) {
+                (maxHeight - selection.viewportHeight).coerceAtLeast(0.dp)
+            } else {
+                0.dp
+            }
             LaunchedEffect(followTrigger) {
-                if (followTrigger > 0) {
+                if (followTrigger > 0 && !frame.altScreenActive && !selecting) {
                     autoFollow.snapToBottom()
                 }
             }
             val listBackdrop = rememberGlassBackdrop()
             val scrollButtonTransition = updateTransition(
-                targetState = autoFollow.showScrollToBottom && !disconnected,
+                targetState = autoFollow.showScrollToBottom && !disconnected && !selecting && !frame.altScreenActive,
                 label = "consoleGridScrollToBottom",
             )
             val buttonActive = scrollButtonTransition.currentState || scrollButtonTransition.targetState
@@ -299,16 +358,34 @@ private fun ConsoleGrid(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .nestedScroll(autoFollow.nestedScrollConnection)
+                    .then(if (frame.altScreenActive) Modifier else Modifier.nestedScroll(autoFollow.nestedScrollConnection))
+                    .consoleGridGestures(
+                        listState = listState,
+                        metrics = metrics,
+                        horizontalPadding = GRID_HORIZONTAL_PADDING,
+                        viewportHeight = maxHeight,
+                        frame = frame,
+                        selection = selection,
+                        onStartSelection = onStartSelection,
+                        onMoveSelection = onMoveSelection,
+                        onDismissSelection = onDismissSelection,
+                        onTap = onTap,
+                        onScroll = onScroll,
+                    )
                     .captureGlassBackdrop(if (buttonActive) listBackdrop else null),
-                contentPadding = PaddingValues(horizontal = GRID_HORIZONTAL_PADDING),
+                contentPadding = PaddingValues(
+                    start = GRID_HORIZONTAL_PADDING,
+                    end = GRID_HORIZONTAL_PADDING,
+                    bottom = bottomPadding,
+                ),
+                userScrollEnabled = !frame.altScreenActive && (selecting || !frame.mouseTrackingActive),
             ) {
                 itemsIndexed(
                     items = frame.lines,
                     key = { _, line -> line.id },
                     contentType = { _, _ -> "console-line" },
                 ) { index, line ->
-                    val onCursorLine = state.connected && index == cursorLineIndex
+                    val onCursorLine = !selecting && state.connected && index == cursorLineIndex
                     ConsoleGridLine(
                         line = line,
                         cursorCol = if (onCursorLine && frame.cursorVisible) frame.cursorCol else null,
@@ -317,6 +394,9 @@ private fun ConsoleGrid(
                         palette = palette,
                         metrics = metrics,
                         glyphs = glyphs,
+                        selectedColumns = selection?.range?.columnsIn(index, line.cells),
+                        startHandleCol = selection?.range?.start?.takeIf { it.lineIndex == index }?.col,
+                        endHandleCol = selection?.range?.end?.takeIf { it.lineIndex == index }?.col,
                     )
                 }
             }
@@ -330,7 +410,7 @@ private fun ConsoleGrid(
             )
         }
 
-        if (disconnected) {
+        if (!selecting && disconnected) {
             TerminalPlaceholder(
                 icon = MiuixIcons.Symbol.Computer,
                 message = state.failMessage ?: stringResource(R.string.terminal_session_closed),
@@ -341,5 +421,40 @@ private fun ConsoleGrid(
                 modifier = Modifier.background(colors.surface),
             )
         }
+    }
+}
+
+@Composable
+private fun ConsoleSelectionBar(onCopy: () -> Unit, onSelectAll: () -> Unit, onCancel: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val margin = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        TextButton(
+            text = stringResource(R.string.terminal_selection_copy),
+            onClick = onCopy,
+            colors = ButtonDefaults.textButtonColorsPrimary(),
+            minWidth = 0.dp,
+            minHeight = 36.dp,
+            insideMargin = margin,
+        )
+        TextButton(
+            text = stringResource(R.string.terminal_selection_select_all),
+            onClick = onSelectAll,
+            minWidth = 0.dp,
+            minHeight = 36.dp,
+            insideMargin = margin,
+        )
+        TextButton(
+            text = stringResource(R.string.action_cancel),
+            onClick = onCancel,
+            minWidth = 0.dp,
+            minHeight = 36.dp,
+            insideMargin = margin,
+        )
     }
 }

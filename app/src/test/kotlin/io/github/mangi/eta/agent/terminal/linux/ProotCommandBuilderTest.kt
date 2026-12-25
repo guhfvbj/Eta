@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.terminal.linux
 
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -13,6 +15,7 @@ import org.junit.rules.TemporaryFolder
 class ProotCommandBuilderTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Category(PosixIntegrationTest::class)
     @Test fun packagedExecutableReceivesQuotedGuestArgumentsAndPrivateLoader() {
         val native = temporary.newFolder("native")
         File(native, "libproot_exec.so").apply {
@@ -41,16 +44,19 @@ class ProotCommandBuilderTest {
     @Test fun publicSharesRequireExplicitAndroidStorageGrant() {
         assertFalse(ProotCommandBuilder.permittedSharedSource("/storage/emulated/0/Documents", false))
         assertFalse(ProotCommandBuilder.permittedSharedSource("/sdcard/Documents", false))
+        assertFalse(ProotCommandBuilder.permittedSharedSource("/storage/emulated/0/../0/Documents", false))
         assertTrue(ProotCommandBuilder.permittedSharedSource("/storage/emulated/0/Documents", true))
         assertTrue(ProotCommandBuilder.permittedSharedSource(temporary.root.path, false))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test fun missingNativeComponentsFailBeforeGuestLaunch() {
         val process = ProcessBuilder("sh", "-c", ProotCommandBuilder.payload("/rootfs", "echo hello", nativeDirectory = null)).start()
         assertEquals(127, process.waitFor())
         assertEquals("ETA_PROOT_UNAVAILABLE", process.errorStream.bufferedReader().readText().trim())
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test fun workspaceCreationFailureEmitsStructuredMountMarker() {
         val native = temporary.newFolder("native-fail-ws")
         File(native, "libproot_exec.so").apply { writeText("#!/bin/sh\n"); setExecutable(true) }
@@ -71,6 +77,7 @@ class ProotCommandBuilderTest {
         assertEquals("mount_proot_workspace", LinuxLaunchDiagnostics.extractFailureTag(exitCode, output))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test fun interactivePtySelectsBashOnDebianAndFallsBackToShOnAlpine() {
         val native = temporary.newFolder("native-interactive")
         File(native, "libproot_exec.so").apply {

@@ -1,8 +1,9 @@
 package io.github.mangi.eta.agent.model
 
-import io.github.mangi.eta.agent.device.RootAccessState
-import io.github.mangi.eta.agent.device.RootAccessStatus
+import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentToolDirectory
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolSchema
 import io.github.mangi.eta.agent.model.format.AgentTraceFormatter
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
@@ -13,17 +14,33 @@ import io.github.mangi.eta.agent.model.provider.AgentProviderClient
 import io.github.mangi.eta.agent.model.provider.AssistantBlockKind
 import io.github.mangi.eta.agent.model.provider.AssistantStopReason
 import io.github.mangi.eta.agent.model.provider.EndpointKind
+import io.github.mangi.eta.agent.model.provider.ProtocolCompat
 import io.github.mangi.eta.agent.model.provider.ProviderCapabilities
 import io.github.mangi.eta.agent.model.provider.ProviderEvent
 import io.github.mangi.eta.agent.model.provider.ProviderRequest
 import io.github.mangi.eta.agent.model.provider.ProviderResponse
 import io.github.mangi.eta.agent.model.provider.openai.OpenAiRequestMessages
 import io.github.mangi.eta.agent.model.provider.openai.ResponsesRequestBuilder
+import io.github.mangi.eta.agent.device.RootAccessState
+import io.github.mangi.eta.agent.device.RootAccessStatus
+import io.github.mangi.eta.agent.memory.openviking.OpenVikingContextProjection
 import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.agent.runtime.FrozenPrefixState
 import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
+import io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext
+import io.github.mangi.eta.agent.tool.AgentSelfAuthorTools
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
+import io.github.mangi.eta.agent.tool.RecipeRunSnapshot
 import io.github.mangi.eta.data.model.OpenAiEndpointMode
 import io.github.mangi.eta.data.model.ProviderTypes
+import io.github.mangi.eta.data.model.ScheduledTaskCapabilities
+import io.github.mangi.eta.data.model.ScheduledTaskDeliveryMode
+import io.github.mangi.eta.data.model.ScheduledTaskSessionMode
+import io.github.mangi.eta.data.model.ScheduledTaskTriggerSource
+import io.github.mangi.eta.data.model.ToolRecipe
+import io.github.mangi.eta.data.model.ToolRecipeShareFormat
+import io.github.mangi.eta.data.model.ToolRecipeStep
+import io.github.mangi.eta.data.repository.AgentToolRecipeRepository
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,9 +49,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class AgentModelClientLoopTest {
+    @get:Rule val temporary = TemporaryFolder()
+
     @Test
     fun localWebToolsAttachDeduplicatedSourcesToFinalAnswer() {
         val events = mutableListOf<AgentEvent>()
@@ -1027,6 +1048,46 @@ class AgentModelClientLoopTest {
         assertEquals(1, events.filterIsInstance<AgentEvent.ToolStarted>().size)
     }
 
+    @Test
+    fun wrappedToolKeepsTheWireEnvelopeAndReportsTheDispatchedTool() {
+        val wrapper = AgentToolGroupCatalog.CALL
+        val requests = mutableListOf<String>()
+        val dispatched = mutableListOf<AgentModelClient.ToolCall>()
+        val events = mutableListOf<AgentEvent>()
+        val provider = ScriptedProvider(listOf(
+            { request, _ ->
+                requests += request.tools.toString()
+                assistant(finishReason = "tool_calls", toolCalls = listOf(
+                    toolCall("open", AgentToolGroupCatalog.USE_GROUP, """{"group":"web"}"""),
+                ))
+            },
+            { request, _ ->
+                requests += request.tools.toString()
+                assistant(finishReason = "tool_calls", toolCalls = listOf(
+                    toolCall("wrapped", wrapper, """{"name":"fetch_url","arguments":{"url":"https://example.invalid"}}"""),
+                ))
+            },
+            { request, _ ->
+                requests += request.tools.toString()
+                assistant(content = "done", finishReason = "stop")
+            },
+        ))
+        val result = AgentModelClient.complete(
+            modelConfig().copy(browserTools = true, autoCompactionEnabled = false),
+            "Use your tools", AgentModelClient.ToolExecutor { call ->
+                dispatched += call
+                AgentModelClient.ToolResult("""{"ok":true,"text":"fixture"}""")
+            },
+            toolLoadingMode = "group", provider = provider, onEvent = events::add,
+        )
+        assertEquals("done", result.content)
+        assertEquals("fetch_url", dispatched.single().name)
+        assertEquals("wrapped", dispatched.single().id)
+        assertEquals(1, requests.distinct().size)
+        assertEquals("fetch_url", events.filterIsInstance<AgentEvent.ToolFinished>().last().name)
+        assertTrue(result.transcript.any { it.toolCallsJson.contains(wrapper) })
+    }
+
     private class ScriptedProvider(
         private val responses: List<(ProviderRequest, AgentRunController) -> AgentMessage.Assistant>,
     ) : AgentProviderClient {
@@ -1055,6 +1116,251 @@ class AgentModelClientLoopTest {
             return ProviderResponse(response(request, runController))
         }
     }
+
+    @Test
+    fun longReadHeavyRunKeepsEveryPreviousRequestPrefixAndReturnsAnAnswer() {
+        var prefix = emptyList<String>()
+        var calls = 0
+        val provider = ScriptedProvider((1..46).map { round ->
+            { request, _ ->
+                val current = request.messages.map { it.toString() }
+                assertEquals("request prefix at round $round", prefix, current.take(prefix.size))
+                prefix = current
+                assertFalse(request.messages.toString().contains("older_tool_output_folded"))
+                if (round <= 45) assistant(finishReason = "tool_calls", toolCalls = listOf(
+                    toolCall("read-$round", "read_file", JSONObject().put("path", "file-${round % 7}.kt").toString()),
+                )) else assistant(content = "已完成分析", finishReason = "stop")
+            }
+        })
+        val response = AgentModelClient.complete(modelConfig().copy(contextWindow = 575_000, terminalTools = true),
+            "分析代码并完成任务", AgentModelClient.ToolExecutor { call ->
+                calls++
+                AgentModelClient.ToolResult(JSONObject().put("ok", true).put("tool", "read_file")
+                    .put("path", JSONObject(call.argumentsJson).getString("path")).put("revision", "unchanged")
+                    .put("offset_bytes", 0).put("next_offset_bytes", 12_000)
+                    .put("content", "CODE".repeat(3_000)).toString())
+            }, provider = provider)
+        assertEquals("已完成分析", response.content)
+        assertEquals(45, calls) // Advisory detection must never veto legitimate reads.
+        assertEquals(46, provider.requests.size)
+        assertTrue(provider.requests.last().toString().contains("repeat_read_reminder"))
+        assertFalse(response.transcript.any { it.role == "tool" && it.content.contains("repeat_read_reminder") })
+        assertFalse(response.contextSnapshot!!.messages.any { it.content.contains("older_tool_output_folded") })
+    }
+
+    @Test
+    fun repeatedParallelReadsRemindTheModelAfterOrderingWhileLeavingTheJournalRaw() {
+        val executed = AtomicInteger()
+        val provider = ScriptedProvider((1..4).map { round ->
+            { request, _ ->
+                val outputs = request.messages.filterIsInstance<AgentMessage.ToolResult>()
+                if (round == 3) assertFalse(outputs.any { it.content.contains("repeat_read_reminder") })
+                if (round == 4) assertEquals(2, outputs.count { it.content.contains("repeat_read_reminder") })
+                if (round <= 3) assistant(finishReason = "tool_calls", toolCalls = (1..2).map { file ->
+                    toolCall("read-$round-$file", "read_file", JSONObject().put("path", "file-$file.kt").toString())
+                }) else assistant(content = "完成", finishReason = "stop")
+            }
+        })
+        val response = AgentModelClient.complete(modelConfig().copy(terminalTools = true), "检查文件",
+            AgentModelClient.ToolExecutor { call ->
+                executed.incrementAndGet()
+                AgentModelClient.ToolResult(JSONObject().put("ok", true).put("revision", "same")
+                    .put("path", JSONObject(call.argumentsJson).getString("path"))
+                    .put("offset_bytes", 0).put("next_offset_bytes", 4).put("content", "CODE").toString())
+            }, provider = provider)
+        assertEquals(6, executed.get())
+        assertEquals(6, response.transcript.count { it.role == "tool" })
+        assertFalse(response.transcript.any { it.content.contains("repeat_read_reminder") })
+    }
+
+    @Test
+    fun resumedChatReplaysThePreviousWirePrefixVerbatim() {
+        val config = modelConfig().copy(deviceSensitiveReadTools = true)
+        val origin = ProtocolCompat.replayOrigin(EndpointKind.CHAT_COMPLETIONS, config)
+        val compat = ProtocolCompat.openAiChat(config)
+        val sessionId = "wire-prefix-replay"
+        val inputId = "wire-prefix-user"
+        var frozenPrefix: FrozenPrefixState? = null
+        val remoteContext = AgentRequestContext { messages ->
+            for (index in messages.indices) {
+                val message = messages[index]
+                if (message is AgentMessage.User && message.messageId == inputId) {
+                    messages[index] = OpenVikingContextProjection.attach(message, "frozen OpenViking context")
+                }
+            }
+        }
+        val args = """{ "fixture": "first argument" }"""
+        val output = """{ "fixture": "exact tool result" }"""
+        val firstProvider = ScriptedProvider(
+            AgentMessage.assistant(
+                stopReason = AssistantStopReason.TOOL_USE,
+                reasoningContent = "replayable reasoning",
+                toolCalls = listOf(toolCall("first", "device_info", args)),
+                replayState = ProviderReplayState.OpenAiChatReasoning(field = "reasoning_content", origin = origin),
+            ),
+            assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("second", "get_current_context", "{}"))),
+            assistant(content = "done", finishReason = "stop"),
+        )
+        val first = AgentModelClient.complete(
+            config, "What is this?", { AgentModelClient.ToolResult(output) },
+            images = listOf(AgentModelClient.ModelImage("data:image/png;base64,aW1hZ2U=", "image/png", 5)),
+            assistantScreenContext = "wakeup screen context", provider = firstProvider,
+            sessionId = sessionId, operationId = "wire-prefix-first", initialUserMessageId = inputId,
+            requestContext = remoteContext, onFrozenPrefix = { frozenPrefix = it },
+        )
+        val stored = AgentConversationCodec.encodeTranscriptForStorage(first.contextSnapshot!!.messages)
+        assertFalse(stored.contains("aW1hZ2U="))
+        assertFalse(stored.contains("wakeup screen context"))
+        assertFalse(stored.contains("frozen OpenViking context"))
+        val history = AgentConversationCodec.decodeTranscript(stored)
+        val secondProvider = ScriptedProvider(assistant(content = "follow-up", finishReason = "stop"))
+        AgentModelClient.complete(config, "And now?", { error("Unexpected tool") }, history = history,
+            provider = secondProvider, sessionId = sessionId, operationId = "wire-prefix-second",
+            frozenPrefix = checkNotNull(frozenPrefix), requestContext = remoteContext)
+
+        val turnOne = OpenAiRequestMessages.forChatCompletions(firstProvider.requests.last(), origin, compat = compat)
+        val turnTwo = OpenAiRequestMessages.forChatCompletions(secondProvider.requests.single(), origin, compat = compat)
+        assertEquals("replayable reasoning", turnOne.getJSONObject(2).getString("reasoning_content"))
+        for (index in 0 until turnOne.length()) {
+            assertEquals(turnOne.getJSONObject(index).toString(), turnTwo.getJSONObject(index).toString())
+        }
+        val replayedUser = turnTwo.getJSONObject(1).getJSONArray("content")
+        assertEquals("data:image/png;base64,aW1hZ2U=", replayedUser.getJSONObject(1).getJSONObject("image_url").getString("url"))
+        assertTrue(replayedUser.getJSONObject(2).getString("text").endsWith("wakeup screen context"))
+        assertEquals("frozen OpenViking context", replayedUser.getJSONObject(3).getString("text"))
+        val replayedCall = turnTwo.getJSONObject(2)
+        assertEquals("replayable reasoning", replayedCall.getString("reasoning_content"))
+        assertEquals(
+            args,
+            AgentConversationCodec.parseToolCallsJson(replayedCall.getJSONArray("tool_calls").toString()).single().argumentsJson,
+        )
+        assertEquals(output, turnTwo.getJSONObject(3).getString("content"))
+        assertFalse(turnTwo.getJSONObject(4).has("reasoning_content"))
+        val foreign = OpenAiRequestMessages.forChatCompletions(
+            secondProvider.requests.single(), origin.copy(model = "other-model"), compat = compat,
+        )
+        assertFalse(foreign.getJSONObject(2).has("reasoning_content"))
+
+        val differentSession = ScriptedProvider(assistant(content = "separate session", finishReason = "stop"))
+        AgentModelClient.complete(config, "Separate session", { error("Unexpected tool") },
+            history = history, provider = differentSession, sessionId = "another-wire-prefix")
+        val coldRequest = differentSession.requests.single().toString()
+        assertFalse(coldRequest.contains("aW1hZ2U="))
+        assertFalse(coldRequest.contains("wakeup screen context"))
+        val coldWire = OpenAiRequestMessages.forChatCompletions(differentSession.requests.single(), origin, compat = compat)
+        assertFalse(coldWire.getJSONObject(2).has("reasoning_content"))
+    }
+
+    @Test
+    fun scheduledGuiFilterKeepsRecipesOnlyWhenTaskAndGlobalSettingsAllowThem() {
+        val store = AgentToolRecipeRepository(temporary.newFolder())
+        val recipe = literalRecipe()
+        store.save(recipe)
+        for ((taskEnabled, globallyEnabled) in listOf(true to true, false to true, true to false)) {
+            val context = ScheduledTaskRunContext(
+                taskId = "fixture", taskName = "Check fixture", runId = "run",
+                triggerSource = ScheduledTaskTriggerSource.SCHEDULE,
+                deliveryMode = ScheduledTaskDeliveryMode.SILENT,
+                sessionMode = ScheduledTaskSessionMode.ISOLATED,
+                capabilities = ScheduledTaskCapabilities(recipeTools = taskEnabled),
+                memo = "", scheduledForAt = null, startedAt = 0L,
+            )
+            val allow = taskEnabled && globallyEnabled
+            val dispatched = mutableListOf<String>()
+            val provider = ScriptedProvider(buildList {
+                add { request, _ ->
+                    val names = AgentToolDirectory.schemas(request.tools).keys
+                    assertFalse("tap" in names)
+                    assertFalse(recipe.modelToolName in names)
+                    assertEquals(allow, request.messages.toString().contains("recipe:fixtures"))
+                    if (allow) assistant(finishReason = "tool_calls", toolCalls = listOf(
+                        toolCall("recipes", AgentToolGroupCatalog.USE_GROUP, """{"group":"recipe:fixtures"}"""),
+                    )) else assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("guess", recipe.modelToolName, "{}")))
+                }
+                if (allow) add { request, _ ->
+                    val receipt = JSONObject((request.messages.fromEnd(1) as AgentMessage.ToolResult).content)
+                    assertEquals("recipe:fixtures", receipt.getString("group"))
+                    assistant(finishReason = "tool_calls", toolCalls = listOf(
+                        toolCall("call", AgentToolGroupCatalog.CALL, """{"name":"${recipe.modelToolName}"}"""),
+                    ))
+                }
+                add { request, _ ->
+                    if (allow) assertTrue(request.messages.toString().contains("fixture executed"))
+                    else assertTrue(request.messages.toString().contains("TOOL_NOT_AVAILABLE"))
+                    assistant("done", "stop")
+                }
+            })
+            AgentModelClient.complete(
+                modelConfig(), "Use the saved check", AgentModelClient.ToolExecutor { call ->
+                    dispatched += call.name
+                    AgentModelClient.ToolResult("""{"ok":true,"result":"fixture executed"}""")
+                },
+                recipesEnabled = context.capabilities.recipeTools && globallyEnabled,
+                recipeProjectionProvider = { RecipeRunSnapshot.load(store, it.rootAvailable) },
+                toolLoadingMode = "search", toolFilter = checkNotNull(context.toolFilter()),
+                extraSystemContext = context.buildSystemGuidance(),
+                additionalTools = JSONArray().put(AgentToolSchema.function("tap", "GUI fixture", JSONObject().put("type", "object"))),
+                provider = provider,
+            )
+            assertEquals(if (allow) listOf(recipe.modelToolName) else emptyList<String>(), dispatched)
+        }
+    }
+
+    @Test
+    fun newRecipeUsesTheSamePrefixAndLiveSchemaOnTheNextTurnEvenInOffMode() {
+        val store = AgentToolRecipeRepository(temporary.newFolder())
+        val recipe = literalRecipe()
+        val author = AgentSelfAuthorTools(store)
+        val prefixes = mutableListOf<String>()
+        val authorArgs = JSONObject().put("action", "create").put("name", recipe.name)
+            .put("recipe", ToolRecipeShareFormat.entryOf(recipe)).toString()
+        val provider = ScriptedProvider(listOf(
+            { request, _ ->
+                prefixes += request.tools.toOpenAiJsonArray().toString()
+                assistant(finishReason = "tool_calls", toolCalls = listOf(
+                    toolCall("create", AgentRecipeToolCatalog.AUTHOR_TOOL, authorArgs),
+                ))
+            },
+            { request, _ ->
+                prefixes += request.tools.toOpenAiJsonArray().toString()
+                val receipt = JSONObject((request.messages.fromEnd(1) as AgentMessage.ToolResult).content)
+                assertEquals("recipe:fixtures", receipt.getString("group_id"))
+                assertEquals("tool_call", receipt.getString("call_via"))
+                assistant(finishReason = "tool_calls", toolCalls = listOf(
+                    toolCall("invoke", AgentToolGroupCatalog.CALL, """{"name":"${recipe.modelToolName}"}"""),
+                ))
+            },
+            { request, _ ->
+                prefixes += request.tools.toOpenAiJsonArray().toString()
+                assertTrue(request.messages.toString().contains("fixture executed"))
+                assistant("done", "stop")
+            },
+        ))
+        var called = false
+        AgentModelClient.complete(
+            modelConfig(), "Save and run the fixture",
+            AgentModelClient.ToolExecutor { call ->
+                val authored = author.execute(call.name, JSONObject(call.argumentsJson))
+                if (authored != null) AgentModelClient.ToolResult(authored) else {
+                    assertEquals(recipe.modelToolName, call.name)
+                    assertEquals(recipe.group, store.find(recipe.name)?.group)
+                    called = true
+                    AgentModelClient.ToolResult("""{"ok":true,"result":"fixture executed"}""")
+                }
+            },
+            recipesEnabled = true,
+            recipeProjectionProvider = { RecipeRunSnapshot.load(store, it.rootAvailable) },
+            toolLoadingMode = "off", provider = provider,
+        )
+        assertTrue(called)
+        assertEquals(1, prefixes.distinct().size)
+        assertFalse(recipe.modelToolName in AgentToolDirectory.schemas(JSONArray(prefixes.first())))
+    }
+
+    private fun literalRecipe() = ToolRecipe(
+        "check_fixture", "Check a fixture", JSONObject().put("type", "object").put("properties", JSONObject()),
+        listOf(ToolRecipeStep.Literal("fixture")), group = "Fixtures",
+    )
 
     private fun modelConfig(): AgentModelClient.ModelConfig =
         AgentModelClient.ModelConfig(

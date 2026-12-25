@@ -8,6 +8,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
@@ -39,17 +41,19 @@ class FileToolSearchTest {
     }
 
     @Test fun grepFindsLiteralAcrossUtf8ChunksWithoutRepeatingLongLine() {
-        temporary.newFile("text.txt").writeText("x".repeat(15_998) + "中文needle" + "x".repeat(20_000) + "needle\nneedle\n")
+        val matchOffset = FileToolReadLimits.MAX_BYTES - 2
+        temporary.newFile("text.txt").writeText("x".repeat(matchOffset) + "中文needle" + "x".repeat(20_000) + "needle\nneedle\n")
         val result = JSONObject(operations().grepFiles("", "中文needle"))
         assertTrue(result.toString(), result.getBoolean("ok"))
         assertEquals(1, result.getInt("count"))
-        assertEquals(15_998, result.getJSONArray("matches").getJSONObject(0).getInt("match_offset_bytes"))
+        assertEquals(matchOffset, result.getJSONArray("matches").getJSONObject(0).getInt("match_offset_bytes"))
         val all = JSONObject(operations().grepFiles("", "needle"))
         assertEquals(2, all.getInt("count"))
     }
 
     @Test fun byteBudgetCursorResumesInLargeFileWithoutRescanningItsPrefix() {
-        temporary.newFile("large.txt").writeText("x".repeat(300_000) + "target\n")
+        val matchOffset = FileToolSearch.MAX_BYTES + 40_000
+        temporary.newFile("large.txt").writeText("x".repeat(matchOffset) + "target\n")
         val first = JSONObject(operations().grepFiles("", "target"))
         assertEquals(0, first.getInt("count"))
         assertEquals("byte_limit", first.getString("stop_reason"))
@@ -57,7 +61,7 @@ class FileToolSearchTest {
         val second = JSONObject(operations().grepFiles("", "target", cursor = first.getString("next_cursor")))
         assertTrue(second.toString(), second.getBoolean("ok"))
         assertEquals(1, second.getInt("count"))
-        assertEquals(300_000, second.getJSONArray("matches").getJSONObject(0).getInt("match_offset_bytes"))
+        assertEquals(matchOffset, second.getJSONArray("matches").getJSONObject(0).getInt("match_offset_bytes"))
         assertTrue(second.getInt("bytes_scanned") < 50_000)
     }
 
@@ -77,6 +81,7 @@ class FileToolSearchTest {
         assertEquals(listOf(1L, 2L, 3L), lines)
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test fun skippedBinaryAndSymlinkAreReportedAsIncompleteCoverage() {
         temporary.newFile("binary.dat").writeBytes(byteArrayOf(1, 0, 2))
         val file = temporary.newFile("text.txt").apply { writeText("needle") }

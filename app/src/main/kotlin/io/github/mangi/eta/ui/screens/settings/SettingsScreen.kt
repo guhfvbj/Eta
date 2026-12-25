@@ -45,6 +45,7 @@ import io.github.mangi.eta.ui.components.ScaffoldPage
 import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
 import io.github.mangi.eta.ui.model.AgentModelPickerProjector
 import io.github.mangi.eta.ui.navigation.AppRoute
+import io.github.mangi.eta.ui.state.rememberLocalAgentSetting
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -197,6 +198,10 @@ private fun SettingsPageContent(
         mutableStateOf(Prefs.cachedRemotePreferencesForUi(EtaApp.serviceInstance))
     }
     val agentPrefs = remember { Prefs.localAgentPreferences() }
+    val toolLoadingMode by rememberLocalAgentSetting(Prefs.Keys.AGENT_TOOL_LOADING_MODE) { Prefs.toolLoadingMode() }
+    val selfAuthorEnabled by rememberLocalAgentSetting(Prefs.Keys.AGENT_SELF_AUTHOR_TOOLS) {
+        it.getBoolean(Prefs.Keys.AGENT_SELF_AUTHOR_TOOLS, true)
+    }
     val pickerState = remember(providers, selectedProviderId, selectedModelId) {
         AgentModelPickerProjector.project(providers, selectedProviderId, selectedModelId)
     }
@@ -466,6 +471,12 @@ private fun SettingsPageContent(
                     history = enhancementHistory,
                 )
                 ArrowPreference(
+                    title = stringResource(R.string.prompt_studio_title),
+                    summary = stringResource(R.string.prompt_studio_section_summary),
+                    onClick = { onNavigate(AppRoute.PromptStudio) },
+                    holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.PromptStudio),
+                )
+                ArrowPreference(
                     title = stringResource(R.string.conversation_title_settings_title),
                     onClick = { onNavigate(AppRoute.ConversationTitleSettings) },
                     holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.ConversationTitleSettings),
@@ -520,6 +531,58 @@ private fun SettingsPageContent(
         }
         item(key = "section_tools") {
             SettingsGroupCard {
+                val modes = listOf(
+                    Prefs.Keys.TOOL_LOADING_MODE_SEARCH,
+                    Prefs.Keys.TOOL_LOADING_MODE_GROUP,
+                    Prefs.Keys.TOOL_LOADING_MODE_OFF,
+                )
+                val selectedMode = modes.indexOf(toolLoadingMode ?: Prefs.Keys.TOOL_LOADING_MODE_SEARCH)
+                val labels = listOf(
+                    stringResource(R.string.tools_loading_mode_search),
+                    stringResource(R.string.tools_loading_mode_group),
+                    stringResource(R.string.tools_loading_mode_off),
+                )
+                val summary = stringResource(
+                    when (toolLoadingMode) {
+                        Prefs.Keys.TOOL_LOADING_MODE_GROUP -> R.string.tools_loading_mode_group_effect
+                        Prefs.Keys.TOOL_LOADING_MODE_OFF -> R.string.tools_loading_mode_off_effect
+                        else -> R.string.tools_loading_mode_search_effect
+                    },
+                )
+                GlassDropdownPreference(
+                    title = stringResource(R.string.tools_loading_mode_title),
+                    summary = summary,
+                    items = labels,
+                    selectedIndex = selectedMode,
+                    backdrop = currentGlassOverlayBackdrop(),
+                    onSelectedIndexChange = { index ->
+                        coroutineScope.launch(Dispatchers.IO) { Prefs.setToolLoadingMode(modes[index]) }
+                    },
+                    enabled = toolLoadingMode != null,
+                )
+                SwitchPreference(
+                    title = stringResource(R.string.settings_self_author_tools),
+                    checked = selfAuthorEnabled ?: true,
+                    enabled = selfAuthorEnabled != null,
+                    onCheckedChange = { checked ->
+                        coroutineScope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                val prefs = Prefs.localAgentPreferences() ?: return@withContext false
+                                putBooleanSync(prefs, Prefs.Keys.AGENT_SELF_AUTHOR_TOOLS, checked).also { committed ->
+                                    if (committed) {
+                                        Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
+                                    }
+                                }
+                            }
+                            if (!saved) Toast.makeText(context, R.string.settings_write_failed, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                )
+                ArrowPreference(
+                    title = stringResource(R.string.settings_tool_recipes),
+                    onClick = { onNavigate(AppRoute.ToolRecipes) },
+                    holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.ToolRecipes),
+                )
                 ArrowPreference(
                     title = stringResource(R.string.settings_tools_list),
                     onClick = { onNavigate(AppRoute.Tools) },
@@ -824,7 +887,23 @@ private fun AppRoute.settingsMasterEntry(): AppRoute? = when (this) {
     -> AppRoute.ModelProviders
 
     AppRoute.ConversationTitleSettings -> AppRoute.ConversationTitleSettings
-    AppRoute.Memory -> AppRoute.Memory
+    AppRoute.PromptStudio,
+    AppRoute.PromptEditor,
+    AppRoute.PromptVersions,
+    AppRoute.PromptPresets,
+    AppRoute.PromptSnapshots,
+    is AppRoute.PromptSnapshotDetail,
+    is AppRoute.PromptPresetEditor,
+    AppRoute.PromptIntegrity,
+    AppRoute.PromptEffective,
+    is AppRoute.PromptEffectiveItem,
+    -> AppRoute.PromptStudio
+
+    AppRoute.ToolRecipes,
+    is AppRoute.ToolRecipeEdit,
+    -> AppRoute.ToolRecipes
+
+    AppRoute.Memory, AppRoute.OpenVikingSettings -> AppRoute.Memory
     AppRoute.Skills -> AppRoute.Skills
 
     AppRoute.McpServers,

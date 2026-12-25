@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.tool.device
 
 import android.content.Context
 import io.github.mangi.eta.agent.device.DeviceLocationProvider
+import io.github.mangi.eta.agent.device.Gcj02
 import java.time.Clock
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -41,6 +42,17 @@ internal object DeviceContextTool {
             .put("longitude", longitude.roundCoordinate())
             .put("accuracy_m", accuracyMeters?.roundToInt())
             .put("age_s", ageMillis / 1_000L)
+            .put("datum", "wgs84")
+            .apply {
+                provider?.takeIf { it.isNotBlank() }?.let { put("provider", it) }
+                Gcj02.fromWgs84(latitude, longitude)?.let { point ->
+                    val lat = point.latitude.roundCoordinate()
+                    val lon = point.longitude.roundCoordinate()
+                    put("gcj02_latitude", lat)
+                    put("gcj02_longitude", lon)
+                    put("gcj02", String.format(Locale.ROOT, "%.5f,%.5f", lon, lat))
+                }
+            }
 
         is DeviceLocationProvider.Result.Unavailable -> JSONObject().put("status", status)
     }

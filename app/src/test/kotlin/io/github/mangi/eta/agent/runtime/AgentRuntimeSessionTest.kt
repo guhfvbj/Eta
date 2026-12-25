@@ -13,6 +13,97 @@ import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
 
 class AgentRuntimeSessionTest {
+    @Test fun backgroundSteeringPreservesTurnMetricsWhileHumanSteeringResetsThem() {
+        for (source in listOf(AgentRuntimeWire.SUPPLEMENT_SOURCE_USER, AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB)) {
+            for (afterTool in listOf(false, true)) {
+                val controller = AgentRunController()
+                val events = mutableListOf<AgentEvent>()
+                var round = 0
+                val provider = object : io.github.mangi.eta.agent.model.provider.AgentProviderClient {
+                    override val id = "steering-fixture"
+                    override val capabilities = io.github.mangi.eta.agent.model.provider.ProviderCapabilities(
+                        io.github.mangi.eta.agent.model.provider.EndpointKind.CHAT_COMPLETIONS,
+                    )
+                    override fun complete(request: io.github.mangi.eta.agent.model.provider.ProviderRequest,
+                        runController: AgentRunController,
+                        onEvent: (io.github.mangi.eta.agent.model.provider.ProviderEvent) -> Unit,
+                    ): io.github.mangi.eta.agent.model.provider.ProviderResponse {
+                        round++
+                        if (round == 1 && !afterTool) controller.steer("完成通报", source)
+                        val response = if (round == 1 && afterTool) {
+                            io.github.mangi.eta.agent.model.AgentMessage.assistant(
+                                content = "第 $round 轮结果",
+                                toolCalls = listOf(
+                                    io.github.mangi.eta.agent.model.provider.AgentModelClient.ToolCall(
+                                        id = "call",
+                                        name = "get_current_context",
+                                        argumentsJson = "{}",
+                                    ),
+                                ),
+                            )
+                        } else {
+                            io.github.mangi.eta.agent.model.AgentMessage.assistant(content = "第 $round 轮结果")
+                        }
+                        return io.github.mangi.eta.agent.model.provider.ProviderResponse(response)
+                    }
+                }
+                val result = io.github.mangi.eta.agent.model.provider.AgentModelClient.complete(
+                    config = io.github.mangi.eta.agent.model.provider.AgentModelClient.ModelConfig(
+                        baseUrl = "https://example.invalid", apiKey = "fixture", model = "fixture", systemPrompt = "",
+                        browserTools = false, autoCompactionEnabled = false),
+                    prompt = "原任务", operationId = "run", runController = controller, provider = provider,
+                    toolExecutor = io.github.mangi.eta.agent.model.provider.AgentModelClient.ToolExecutor {
+                        controller.steer("完成通报", source)
+                        io.github.mangi.eta.agent.model.provider.AgentModelClient.ToolResult("{}")
+                    }, onEvent = events::add,
+                )
+                val supplement = result.transcript.single {
+                    it.role == "user" || it.role == io.github.mangi.eta.agent.model.AgentConversationCodec.JOB_NOTICE_ROLE
+                }
+                val background = source == AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB
+                val prefix = if (background) io.github.mangi.eta.agent.model.AgentLoop.JOB_STEERING_PREFIX
+                    else io.github.mangi.eta.agent.model.AgentLoop.USER_STEERING_PREFIX
+                assertTrue(supplement.content.startsWith(prefix))
+                assertEquals("user-run-supplement-1", supplement.messageId)
+                assertEquals(if (background) "job_notice" else "user", supplement.role)
+                assertEquals(if (background) 1 else 2, result.contextSnapshot?.consumedUserTurns)
+                assertEquals(1, result.contextSnapshot?.consumedSupplementCount)
+                val finalSteps = if (background) 2 else 1
+                val expectedCalls = if (afterTool) listOf("call") else emptyList()
+                assertEquals(expectedCalls, events.filterIsInstance<AgentEvent.ToolStarted>().map { it.toolCallId })
+                assertEquals(expectedCalls, events.filterIsInstance<AgentEvent.ToolFinished>().map { it.toolCallId })
+                // Tool completion refreshes round 1's timing without counting another model step.
+                val usage = events.filterIsInstance<AgentEvent.UsageReceived>()
+                val expected = if (afterTool) {
+                    listOf(1 to 1, 1 to 1, 2 to finalSteps)
+                } else {
+                    listOf(1 to 1, 2 to finalSteps)
+                }
+                assertEquals("source=$source afterTool=$afterTool", expected, usage.map { it.round to it.usage.stepCount })
+                if (afterTool) {
+                    val finished = events.indexOfFirst { it is AgentEvent.ToolFinished }
+                    assertEquals(1, events.take(finished).count { it is AgentEvent.UsageReceived })
+                }
+            }
+        }
+    }
+
+    @Test fun supplementsKeepSourceInEventsRecordsAndQueue() {
+        val events = mutableListOf<AgentEvent>()
+        val session = AgentRuntimeSession("run", eventSink = events::add)
+        val user = session.supplement("用户追加")!!
+        val job = session.supplement("命令完成", AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB, "job-1")!!
+        assertEquals(AgentRuntimeWire.SUPPLEMENT_SOURCE_USER, user.source)
+        assertEquals(AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB, job.source)
+        assertEquals(listOf(user, job), events)
+        assertEquals(listOf(user.source, job.source), session.supplements.map { it.source })
+        assertEquals("job-1", session.supplements.last().jobId)
+        assertEquals("用户追加", session.controller.pollSteeringMessage()!!.text)
+        assertEquals(job.source, session.controller.pollSteeringOrSeal()!!.source)
+        assertEquals(null, session.controller.pollSteeringOrSeal())
+        assertEquals(null, session.supplement("封口后通知", job.source))
+    }
+
     @Test
     fun compactionDoesNotAcceptPendingTaskInstructions() {
         val session = AgentRuntimeSession("compact", operation = AgentRuntimeWire.OP_COMPACT)

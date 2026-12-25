@@ -11,7 +11,8 @@ class AgentDeviceResultFormatterTest {
     fun currentContextShowsTheDeviceTimeOffsetAndTheAgeOfItsLastLocation() {
         val json = JSONObject("""
             {"datetime":"2026-10-28T21:35:42+08:00","timezone":"Asia/Shanghai",
-             "location":{"latitude":31.23041,"longitude":121.4737,"age_s":42}}
+             "location":{"latitude":31.23041,"longitude":121.4737,"age_s":42,"datum":"wgs84","provider":"gps",
+                         "gcj02_latitude":31.22847,"gcj02_longitude":121.47822,"gcj02":"121.47822,31.22847"}}
         """)
         assertEquals("2026-10-28 21:35 +08:00 · 最近位置：31.23041, 121.4737（42 秒前）",
             AgentDeviceResultFormatter.summarize("get_current_context", json))

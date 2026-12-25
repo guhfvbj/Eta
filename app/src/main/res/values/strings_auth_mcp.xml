@@ -53,4 +53,5 @@
     <string name="mcp_oauth_err_registration_unsupported">Dynamic client registration is not supported; enter a pre-registered Client ID in advanced options.</string>
     <string name="mcp_oauth_err_registration_failed">Dynamic OAuth client registration failed (HTTP %1$d).</string>
     <string name="mcp_oauth_err_reauth_required">MCP OAuth authorization has expired; please authorize again.</string>
+  <string name="route_mcp_servers" translatable="false">MCP</string>
 </resources>

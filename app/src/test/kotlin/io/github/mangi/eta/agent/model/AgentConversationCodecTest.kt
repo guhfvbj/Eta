@@ -52,6 +52,43 @@ class AgentConversationCodecTest {
     }
 
     @Test
+    fun blankReasoningIsOmittedInBothLiveAndDurableAssistantMessages() {
+        for (blank in listOf("", " \n")) {
+            val source = AgentModelClient.ConversationMessage(
+                role = "assistant",
+                contentJson = "null",
+                reasoningContent = blank,
+            )
+            val live = AgentConversationCodec.toAgentMessage(source) as AgentMessage.Assistant
+            val historyEntry = AgentConversationCodec.toHistoryEntryJson(source)
+            val durable = AgentConversationCodec.durableMessage(live)
+            val stored = AgentConversationCodec.encodeTranscriptForStorage(listOf(durable))
+            val restored = AgentConversationCodec.toAgentMessage(AgentConversationCodec.decodeTranscript(stored).single()) as AgentMessage.Assistant
+            assertFalse(historyEntry.has("reasoning_content"))
+            assertEquals("", live.reasoningContent)
+            assertEquals("", durable.reasoningContent)
+            assertFalse(stored.contains("reasoningContent"))
+            assertEquals(live, restored)
+        }
+    }
+
+    @Test
+    fun toolArgumentsAndTextResultsSurviveDurableReplayVerbatim() {
+        val args = """{"query":"original phrase"}"""
+        val call = AgentModelClient.ToolCall("call", "search_notes", args)
+        val response = AgentModelClient.ToolResult("original tool result")
+        val live = listOf(
+            AgentMessage.assistant(toolCalls = listOf(call)),
+            AgentMessage.toolResult(call, response),
+        )
+        val stored = AgentConversationCodec.transcript(live, 0)
+        val replayed = AgentConversationCodec.decodeTranscript(AgentConversationCodec.encodeTranscriptForStorage(stored))
+        val replayedAssistant = AgentConversationCodec.toAgentMessage(replayed.first()) as AgentMessage.Assistant
+        assertEquals(args, replayedAssistant.toolCalls.single().argumentsJson)
+        assertEquals(response.content, replayed.last().content)
+    }
+
+    @Test
     fun ipcTranscriptHasHardBudgetAndNeverStartsWithOrphanToolResult() {
         val messages = buildList {
             repeat(20) { index ->

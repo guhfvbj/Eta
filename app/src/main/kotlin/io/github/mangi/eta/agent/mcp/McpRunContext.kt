@@ -5,11 +5,22 @@ import io.github.mangi.eta.agent.model.catalog.AgentToolSchema
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.data.model.McpAuthorizationType
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroup
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroups
 import io.github.mangi.eta.data.model.McpProtocolMode
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
 import io.github.mangi.eta.data.repository.McpServerRepository
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -25,16 +36,52 @@ internal class McpRunTool(
  *
  * 启用工具数在 [DIRECT_TOOL_LIMIT] 以内时直接展开到模型工具数组；
  * 超出时自动切入 [McpCatalogTools] 目录模式，兼顾 Provider 工具上限与全量可达性。
+ * 渐进加载（deferred 暴露模式）下它同时充当 [AgentModelClient.DynamicToolGroupProjection]：
+ * 每个「有可用工具」的 server 折叠成一个动态延迟组（id 取自服务器名称），
+ * 未打开的 server 只在组索引里占一行。打开后，快照提供参数文档与转发所用的 schema。
  */
-internal class McpRunSnapshot(
+internal class McpRunSnapshot private constructor(
     val tools: List<McpRunTool>,
+    private val groupIds: Map<String, String>,
     val truncated: Boolean = false,
-) {
+) : AgentModelClient.DynamicToolGroupProjection {
+    constructor(tools: List<McpRunTool>) : this(tools, assignGroupIds(tools.map { it.server }))
+
     private val byModelName = tools.associateBy(McpRunTool::modelName)
 
-    val usesCatalogMode: Boolean get() = tools.size > DIRECT_TOOL_LIMIT
+    init {
+        require(byModelName.size == tools.size && byModelName.keys.all(modelNamePattern::matches))
+    }
 
-    fun resolve(modelName: String): McpRunTool? = byModelName[modelName]
+    private val byLegacyName = tools.groupBy { legacyModelToolName(it.server.id, it.definition.name) }
+        .filterKeys { it !in byModelName }
+        .mapNotNull { (name, matches) -> matches.singleOrNull()?.let { name to it } }
+        .toMap()
+
+    fun resolve(modelName: String): McpRunTool? = byModelName[modelName] ?: byLegacyName[modelName]
+
+    private val toolAliasesByServer = byLegacyName.entries.groupBy { it.value.server.id }
+    private val toolGroups = tools.groupBy { it.server.id }.map { (serverId, serverTools) ->
+        val server = serverTools.first().server
+        val groupId = groupIds.getValue(serverId)
+        AgentToolGroup(
+            id = groupId,
+            summary = buildString {
+                append("MCP 服务器「").append(server.name).append("」的 ")
+                    .append(serverTools.size).append(" 个工具：")
+                append(serverTools.take(MCP_SUMMARY_TOOL_LIMIT).joinToString("、") { it.definition.name })
+                if (serverTools.size > MCP_SUMMARY_TOOL_LIMIT) append(" 等")
+            },
+            toolNames = serverTools.map { it.modelName }.toSet(),
+            label = "MCP 服务器「${server.name}」",
+            aliases = setOf("mcp:$serverId", server.name, "mcp:${server.name}") - groupId,
+            toolAliases = toolAliasesByServer[serverId].orEmpty().associate { (legacy, tool) ->
+                legacy to tool.modelName
+            },
+        )
+    }
+
+    val usesCatalogMode: Boolean get() = tools.size > DIRECT_TOOL_LIMIT
 
     fun serverSummaries(): List<Pair<String, Int>> {
         val counts = LinkedHashMap<String, Int>()
@@ -44,12 +91,18 @@ internal class McpRunSnapshot(
         return counts.entries.map { it.key to it.value }
     }
 
-    fun appendModelTools(destination: JSONArray) {
-        if (usesCatalogMode) {
-            McpCatalogTools.appendSchemas(this, destination)
-            return
+    override fun deferredGroups(): List<AgentToolGroup> = toolGroups
+
+    override fun appendTools(destination: JSONArray, openedGroupIds: Set<String>?) {
+        val projected = if (openedGroupIds == null) {
+            tools
+        } else {
+            val opened = openedGroupIds.mapNotNullTo(hashSetOf()) { key ->
+                AgentToolGroups.resolveGroup(key, toolGroups)?.id
+            }
+            tools.filter { groupIds.getValue(it.server.id) in opened }
         }
-        tools.forEach { tool ->
+        projected.forEach { tool ->
             val description = buildString {
                 append("MCP 服务器「").append(tool.server.name).append("」提供的工具")
                 tool.definition.description.trim().takeIf { it.isNotBlank() }?.let {
@@ -66,51 +119,71 @@ internal class McpRunSnapshot(
         }
     }
 
+    override fun appendModelTools(destination: JSONArray) {
+        if (usesCatalogMode) McpCatalogTools.appendSchemas(this, destination)
+        else appendTools(destination, openedGroupIds = null)
+    }
+
     companion object {
+        /** 组索引一行的工具名摘录上限：索引的价值在短，全量名字交给搜索。 */
+        private const val MCP_SUMMARY_TOOL_LIMIT = 6
+        private const val MAX_MODEL_NAME_LENGTH = 64
+        // Keeps UUID group IDs usable and leaves room for a tool name and collision suffix.
+        private const val MAX_SERVER_SLUG_LENGTH = 36
+        private val nonSlugChars = Regex("[^a-z0-9]+")
+        private val nonToolNameChars = Regex("[^A-Za-z0-9_-]+")
+        private val legacyNonToolNameChars = Regex("[^A-Za-z0-9_-]")
+        private val modelNamePattern = Regex("[A-Za-z0-9_-]{1,$MAX_MODEL_NAME_LENGTH}")
+        private val serverSlugPattern = Regex("[a-z0-9_-]{1,$MAX_SERVER_SLUG_LENGTH}")
+
         val EMPTY = McpRunSnapshot(emptyList())
+        private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val refreshing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        suspend fun loadCached(): McpRunSnapshot =
+            fromServers(McpServerRepository.enabledServers().map { it to null })
 
         const val DIRECT_TOOL_LIMIT = 64
         const val MAX_SNAPSHOT_TOOLS = 4_096
 
-        suspend fun load(): McpRunSnapshot {
-            val loaded = mutableListOf<Pair<McpServerSetting, String?>>()
+        suspend fun load(deferred: Boolean = false): McpRunSnapshot {
             val now = System.currentTimeMillis()
-            McpServerRepository.enabledServers().forEach { configured ->
-                val bearerToken = runCatching {
-                    McpOAuthManager.resolveAccessToken(configured)
-                }.getOrElse { failure ->
-                    if (failure is McpOAuthException) {
-                        AndroidAgentLogger.warn(
-                            "MCP OAuth token unavailable for run: serverId=${configured.id} code=${failure.code}",
-                        )
-                    }
-                    null
-                }
-                val needsRefresh = configured.lastProtocolVersion == null ||
-                    configured.lastProtocolVersion == McpProtocolMode.LATEST &&
-                    (configured.toolsExpireAt == null || configured.toolsExpireAt <= now)
-                val canAttemptRefresh = configured.authorizationType != McpAuthorizationType.OAUTH ||
-                    !bearerToken.isNullOrBlank()
-                val server = if (needsRefresh && canAttemptRefresh) {
-                    runCatching {
-                        McpServerManager.discover(
-                            server = configured,
-                            bearerToken = bearerToken,
-                            onUnauthorizedRefresh = { rejected ->
-                                McpOAuthManager.refreshOnUnauthorized(configured, rejected)
-                            },
-                        ).also {
-                            McpServerRepository.update(it)
+            val configured = McpServerRepository.enabledServers()
+            val loaded = coroutineScope {
+                configured.map { server ->
+                    async(Dispatchers.IO) {
+                        val token = runCatching { McpOAuthManager.resolveAccessToken(server) }.getOrElse { failure ->
+                            if (failure is CancellationException) throw failure
+                            if (failure is McpOAuthException) {
+                                AndroidAgentLogger.warn(
+                                    "MCP OAuth token unavailable for run: serverId=${server.id} code=${failure.code}",
+                                )
+                            }
+                            null
                         }
-                    }.getOrNull()
-                        ?: if (configured.tools.isNotEmpty()) configured else return@forEach
-                } else {
-                    configured
-                }
-                loaded += server to bearerToken
+                        val canRefresh = server.authorizationType != McpAuthorizationType.OAUTH || !token.isNullOrBlank()
+                        if (!canRefresh || !needsRefresh(server, now)) return@async server to token
+                        if (deferred && server.tools.isNotEmpty()) {
+                            // Keep this run frozen and refresh the next run's directory off the critical path.
+                            scheduleRefresh(server.id)
+                            return@async server to token
+                        }
+                        val refreshed = try {
+                            val discovery = McpServerManager.discover(server, token) { rejected ->
+                                McpOAuthManager.refreshOnUnauthorized(server, rejected)
+                            }
+                            McpServerRepository.updateDiscovery(server, discovery, token)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                        (refreshed ?: server) to token
+                    }
+                }.awaitAll()
             }
             val snapshot = fromServers(loaded)
-            if (snapshot.usesCatalogMode) {
+            if (!deferred && snapshot.usesCatalogMode) {
                 AndroidAgentLogger.info(
                     "MCP run tools catalog mode: enabled=${snapshot.tools.size} " +
                         "servers=${snapshot.serverSummaries().size} direct_limit=$DIRECT_TOOL_LIMIT",
@@ -124,42 +197,114 @@ internal class McpRunSnapshot(
             return snapshot
         }
 
-        internal fun fromServers(entries: List<Pair<McpServerSetting, String?>>): McpRunSnapshot {
-            val projected = mutableListOf<McpRunTool>()
-            var truncated = false
-            entries.forEach { (server, bearerToken) ->
-                server.activeTools.forEach { tool ->
-                    if (projected.size >= MAX_SNAPSHOT_TOOLS) {
-                        truncated = true
-                        return@forEach
-                    }
-                    projected += McpRunTool(
-                        modelName = modelToolName(server.id, tool.name),
-                        server = server,
-                        definition = tool,
-                        bearerToken = bearerToken,
-                    )
-                }
-            }
-            return McpRunSnapshot(projected, truncated = truncated)
-        }
-
         internal fun parseSchemaObject(rawSchema: String): JSONObject =
             runCatching { JSONObject(rawSchema) }.getOrElse { JSONObject().put("type", "object") }
 
-        private fun modelToolName(serverId: String, toolName: String): String {
+        internal fun fromServers(configured: List<Pair<McpServerSetting, String?>>): McpRunSnapshot {
+            val candidatesWithOverflow = configured.asSequence().flatMap { (server, token) ->
+                server.activeTools.asSequence().map { Triple(server, it, token) }
+            }.distinctBy { (server, tool) -> server.id to tool.name }.take(MAX_SNAPSHOT_TOOLS + 1).toList()
+            val active = candidatesWithOverflow.take(MAX_SNAPSHOT_TOOLS)
+            val groupIds = assignGroupIds(active.map { it.first })
+            val candidates = active.associate { (server, tool) ->
+                val slug = groupIds.getValue(server.id).removePrefix("mcp:")
+                val operation = tool.name.replace(nonToolNameChars, "_").trim('_').ifBlank { "tool" }
+                (server.id to tool.name) to "mcp__${slug}__${operation}"
+            }
+            val counts = candidates.values.groupingBy { it }.eachCount()
+            val used = candidates.values.filterTo(hashSetOf()) { it.length <= MAX_MODEL_NAME_LENGTH }
+            // Reserve clean names before allocating suffixes in a stable order.
+            val toolOrder = compareBy<Pair<String, String>>({ it.first }, { it.second })
+            val modelNames = candidates.toSortedMap(toolOrder).mapValues { (key, name) ->
+                if (name.length <= MAX_MODEL_NAME_LENGTH && counts.getValue(name) == 1) name
+                else {
+                    val (serverId, toolName) = key
+                    val digest = digest8("$serverId\u0000$toolName").take(6)
+                    generateSequence(1) { it + 1 }.map { attempt ->
+                        val suffix = if (attempt == 1) "_$digest" else "_${digest}__$attempt"
+                        name.take(MAX_MODEL_NAME_LENGTH - suffix.length).trimEnd('_') + suffix
+                    }.first(used::add)
+                }
+            }
+            return McpRunSnapshot(active.map { (server, tool, token) ->
+                McpRunTool(modelNames.getValue(server.id to tool.name), server, tool, token)
+            }, groupIds, truncated = candidatesWithOverflow.size > MAX_SNAPSHOT_TOOLS)
+        }
+
+        private fun assignGroupIds(servers: List<McpServerSetting>): Map<String, String> {
+            val byId = servers.associateBy { it.id }.toSortedMap()
+            val legacyOwners = byId.keys.associateBy { "mcp:$it" }
+            fun preservesLegacyIds(serverId: String, groupId: String) = (legacyOwners[groupId] ?: serverId) == serverId
+            val idParts = byId.keys.associateWith { it.lowercase().filter { ch -> ch in 'a'..'z' || ch in '0'..'9' } }
+            val bases = byId.mapValues { (id, server) ->
+                val slug = server.name.lowercase().replace(nonSlugChars, "_").trim('_').take(24).trimEnd('_')
+                    .ifEmpty { idParts.getValue(id).take(8).ifEmpty { "server" } }
+                "mcp:$slug"
+            }
+            val baseCounts = bases.values.groupingBy { it }.eachCount()
+            val uniqueBases = bases.filter { (id, base) ->
+                baseCounts.getValue(base) == 1 && preservesLegacyIds(id, base)
+            }
+            val suffixed = (bases - uniqueBases.keys).mapValues { (id, base) ->
+                val suffix = idParts.getValue(id).take(6).ifEmpty { digest8(id).take(6) }
+                "${base}_$suffix"
+            }
+            val suffixCounts = suffixed.values.groupingBy { it }.eachCount()
+            val reserved = uniqueBases.values.toSet()
+            val uniqueSuffixes = suffixed.filter { (id, groupId) ->
+                suffixCounts.getValue(groupId) == 1 && groupId !in reserved && preservesLegacyIds(id, groupId)
+            }
+            val assigned = uniqueBases + uniqueSuffixes
+            val used = assigned.values.toMutableSet()
+            return assigned + (bases - assigned.keys).mapValues { (id, base) ->
+                val legacy = "mcp:$id"
+                if (serverSlugPattern.matches(id) && "__" !in id && !id.endsWith('_') && used.add(legacy)) legacy
+                else {
+                    val digest = digest8(id)
+                    generateSequence(1) { it + 1 }.map { attempt ->
+                        val suffix = if (attempt == 1) "_$digest" else "_${digest}_$attempt"
+                        base.take("mcp:".length + MAX_SERVER_SLUG_LENGTH - suffix.length).trimEnd('_') + suffix
+                    }.first { preservesLegacyIds(id, it) && used.add(it) }
+                }
+            }
+        }
+
+        private fun needsRefresh(server: McpServerSetting, now: Long): Boolean =
+            server.lastProtocolVersion == null ||
+                server.lastProtocolVersion == McpProtocolMode.LATEST &&
+                (server.toolsExpireAt == null || server.toolsExpireAt <= now)
+
+        private fun scheduleRefresh(serverId: String) {
+            if (!refreshing.add(serverId)) return
+            refreshScope.launch {
+                try {
+                    McpServerManager.refresh(serverId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Best effort: the frozen run keeps the cached catalog either way.
+                } finally {
+                    refreshing.remove(serverId)
+                }
+            }
+        }
+
+        internal fun legacyModelToolName(serverId: String, toolName: String): String {
             val serverPart = serverId.filter(Char::isLetterOrDigit).take(8).ifBlank { "server" }
             val normalized = toolName
-                .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                .replace(legacyNonToolNameChars, "_")
                 .trim('_')
                 .take(30)
                 .ifBlank { "tool" }
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest("$serverId\u0000$toolName".toByteArray())
-                .take(4)
-                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+            val digest = digest8("$serverId\u0000$toolName")
             return "mcp_${serverPart}_${normalized}_$digest"
         }
+
+        private fun digest8(value: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(value.toByteArray(Charsets.UTF_8))
+                .take(4)
+                .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
     }
 }
 

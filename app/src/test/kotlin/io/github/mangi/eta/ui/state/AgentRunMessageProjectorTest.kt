@@ -12,6 +12,7 @@ import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.TokenUsageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
+import io.github.mangi.eta.ui.model.UserMessageOrigin
 import io.github.mangi.eta.ui.model.UserMessageUi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +22,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentRunMessageProjectorTest {
+    @Test
+    fun failedRunTerminatesChildSnapshotWithinTheExistingWireBudget() {
+        val snapshot = io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot(
+            subagentId = "child", output = "x".repeat(20_000),
+        )
+        val activity = ToolActivityMessageUi("run-tool-1-child", "subagent", ToolActivityStatusUi.Running, "",
+            command = snapshot.encodeForWire())
+        val projector = AgentRunMessageProjector { 1_000L }
+        val failed = projector.failRunningTools("failed", listOf(activity)).single() as ToolActivityMessageUi
+        assertEquals(ToolActivityStatusUi.Failed, failed.status)
+        val child = checkNotNull(io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot.decode(failed.command))
+        assertEquals(io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot.STATUS_FAILED, child.status)
+        assertTrue(failed.command!!.length <= io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot.WIRE_BUDGET_CHARS)
+    }
+
     @Test
     fun textBlockEndAttachesAndDeduplicatesStructuredSources() {
         val projector = AgentRunMessageProjector { 1_000L }
@@ -982,6 +998,32 @@ class AgentRunMessageProjectorTest {
         assertEquals(1, withUsage.size)
         assertEquals("重试后的最终答案", withUsage.single().content)
         assertEquals(25_000, withUsage.single().usage?.inputTokens)
+    }
+
+    @Test
+    fun backgroundNoticeKeepsOneCumulativeUsageAcrossVisibleAndToolOnlySteps() {
+        val projector = AgentRunMessageProjector { 1_000L }
+        val runId = "run-job"
+        val notice = UserMessageUi("job", "任务完成", origin = UserMessageOrigin.BackgroundJob)
+        val firstUsage = AgentEvent.UsageReceived(1, AgentTokenUsage(inputTokens = 100, stepCount = 1))
+        for (visible in listOf(false, true)) {
+            val start = listOf(UserMessageUi("u1", "开始"))
+            val first = if (visible) projector.appendTextDelta(runId, 1, 0, "处理中", start) else start
+            val step = projector.projectEvent(runId, firstUsage, first, null)
+            val settled = projector.settleBeforeSupplement(runId, step.messages, step.liveTurnUsage, notice.origin)
+            // The post-tool refresh belongs to the same step, even if the notice arrived first.
+            val refreshed = projector.projectEvent(runId, firstUsage, settled.messages + notice, settled.liveTurnUsage)
+            if (!visible) assertEquals(1, refreshed.liveTurnUsage?.usage?.stepCount)
+            val reply = projector.appendTextDelta(runId, 2, 0, "完成", refreshed.messages)
+            val projected = projector.projectEvent(
+                runId, AgentEvent.UsageReceived(2, AgentTokenUsage(inputTokens = 250, stepCount = 2)),
+                reply, refreshed.liveTurnUsage,
+            )
+            val usage = projected.messages.filterIsInstance<AgentMessageUi>().mapNotNull { it.usage }.single()
+            assertEquals(2, usage.stepCount)
+            assertEquals(250, usage.inputTokens)
+            assertNull(projected.liveTurnUsage)
+        }
     }
 
     @Test

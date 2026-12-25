@@ -164,6 +164,26 @@ class AnthropicMessagesProviderTest {
     }
 
     @Test
+    fun isolatedCompactionOutputLimitOverridesCustomBody() {
+        for ((modelLimit, expected) in listOf(null to 4_096, 2_048 to 2_048)) {
+            val requestBody = AtomicReference<String>()
+            withAnthropicServer(event("message_stop", JSONObject()), onRequest = requestBody::set) { baseUrl ->
+                val fixture = providerRequest(baseUrl)
+                val request = fixture.copy(
+                    config = fixture.config.copy(
+                        maxOutputTokens = modelLimit,
+                        customBody = listOf(CustomBody("max_tokens", JsonPrimitive(32_768))),
+                    ),
+                    purpose = ProviderRequestPurpose.COMPACTION,
+                    outputLimit = 4_096,
+                )
+                AnthropicMessagesProvider.complete(request, AgentRunController())
+            }
+            assertEquals(expected, JSONObject(requestBody.get()).getInt("max_tokens"))
+        }
+    }
+
+    @Test
     fun toolResultRequestReplaysOrderedThinkingAndRedactedBlocksWithoutPersistingThem() {
         val firstResponse = buildString {
             append(blockStart(0, JSONObject().put("type", "thinking").put("thinking", "先判断")))

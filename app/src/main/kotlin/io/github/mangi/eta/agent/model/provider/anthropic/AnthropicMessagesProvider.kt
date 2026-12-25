@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.provider.anthropic
 
+import io.github.mangi.eta.agent.prompt.AgentRequestSnapshot
 import io.github.mangi.eta.agent.model.AgentMessage
 import io.github.mangi.eta.agent.model.AgentToolDefinition
 import io.github.mangi.eta.agent.model.provider.AgentHttpClient
@@ -38,6 +39,7 @@ internal object AnthropicMessagesProvider : AgentProviderClient {
         runController: AgentRunController,
         onEvent: (ProviderEvent) -> Unit,
     ): ProviderResponse {
+        AgentRequestSnapshot.capture(request)
         val config = request.effectiveConfig
         val headers = Headers.Builder()
             .add("Content-Type", "application/json; charset=utf-8")
@@ -57,6 +59,17 @@ internal object AnthropicMessagesProvider : AgentProviderClient {
             purpose = request.purpose,
             toolResultImages = request.toolResultImages,
         )
+        request.outputLimit?.let { limit ->
+            // Preserve the official context clamp and the minimum required by budgeted thinking.
+            val budget = bodyJson.optJSONObject("thinking")?.optInt("budget_tokens") ?: 0
+            val ceiling = minOf(bodyJson.optInt("max_tokens", limit), config.knownMaxOutputTokens ?: limit)
+            if (budget in 1 until ceiling || budget == 0) {
+                bodyJson.put("max_tokens", ceiling)
+            } else if (ceiling > 1_024) {
+                bodyJson.getJSONObject("thinking").put("budget_tokens", ceiling - 1)
+                bodyJson.put("max_tokens", ceiling)
+            }
+        }
         val httpRequest = Request.Builder()
             .url(ProviderUrls.anthropicMessagesUrl(config.baseUrl))
             .headers(headers)

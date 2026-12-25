@@ -12,6 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.tukaani.xz.LZMA2Options
@@ -20,6 +22,7 @@ import org.tukaani.xz.XZOutputStream
 class RootlessLinuxInstallerTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Category(PosixIntegrationTest::class)
     @Test fun gzipExtractionPreservesExecutableHardlinksAndGuestAbsoluteLinks() = runBlocking {
         val archive = archive(false) {
             file("bin/tool", "hello", 493)
@@ -63,6 +66,7 @@ class RootlessLinuxInstallerTest {
         assertFalse(File(temporary.root, "outside").exists())
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test fun archiveLinksCannotRedirectLaterFileWrites() {
         val archive = archive(false) {
             link("directory", "../outside", TarConstants.LF_SYMLINK)

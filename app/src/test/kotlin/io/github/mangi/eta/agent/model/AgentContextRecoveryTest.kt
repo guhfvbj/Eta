@@ -60,8 +60,8 @@ class AgentContextRecoveryTest {
     }
 
     @Test
-    fun automaticCompactionUsesOnlyActualInputUsageAndConfiguredWindow() {
-        for (input in listOf(null, 300_000, 764_999, 765_000)) {
+    fun automaticCompactionUsesObservedBaselinePlusEstimatedDeltaAtEightyPercent() {
+        for (input in listOf(null, 300_000, 719_000, 720_000)) {
             var summaries = 0
             val events = mutableListOf<AgentEvent>()
             val result = AgentModelClient.complete(
@@ -81,11 +81,11 @@ class AgentContextRecoveryTest {
                     }
                 },
             )
-            assertEquals(if (input == 765_000) 1 else 0, summaries)
+            assertEquals(if (input == 720_000) 1 else 0, summaries)
             assertEquals("完成", result.content)
             val completed = events.filterIsInstance<AgentEvent.ContextCompaction>().lastOrNull()
-            if (input == 765_000) {
-                assertEquals(765_000, completed!!.tokensBefore)
+            if (input == 720_000) {
+                assertTrue(completed!!.tokensBefore!! >= 720_000)
                 assertNull(completed.tokensAfter)
             } else {
                 assertNull(completed)
@@ -118,7 +118,8 @@ class AgentContextRecoveryTest {
         assertEquals("完成", answer.content)
         assertEquals(0, summaries)
         assertTrue(events.none { it is AgentEvent.ContextCompaction })
-        assertNull(answer.contextSnapshot)
+        assertNotNull(answer.contextSnapshot!!.lastContextTokens)
+        assertTrue(answer.contextSnapshot.messages.none { it.contextSummary })
 
         val manual = AgentModelClient.complete(
             disabled,
@@ -326,7 +327,8 @@ class AgentContextRecoveryTest {
         )
         assertEquals("完成", loop.run().content)
         assertEquals(2, requests)
-        assertNull(loop.contextSnapshot())
+        assertTrue(loop.contextSnapshot()!!.lastContextTokens!! < 720_000)
+        assertTrue(loop.contextSnapshot()!!.messages.none { it.contextSummary })
     }
 
     @Test
@@ -360,7 +362,7 @@ class AgentContextRecoveryTest {
 
     private fun history() = listOf(
         AgentModelClient.ConversationMessage("user", "旧任务"),
-        AgentModelClient.ConversationMessage("assistant", "长".repeat(780_000)),
+        AgentModelClient.ConversationMessage("assistant", "长".repeat(100_000)),
     )
 
     private fun messages(): MutableList<AgentMessage> = buildList {

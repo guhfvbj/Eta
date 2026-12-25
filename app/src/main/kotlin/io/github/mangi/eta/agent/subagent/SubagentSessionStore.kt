@@ -3,6 +3,7 @@ package io.github.mangi.eta.agent.subagent
 import android.content.Context
 import io.github.mangi.eta.agent.model.AgentConversationCodec
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
+import io.github.mangi.eta.agent.runtime.AgentConversationRuntimeState
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.data.db.EtaDatabase
@@ -44,6 +45,7 @@ internal object SubagentSessionStore {
         val history: List<AgentModelClient.ConversationMessage> = emptyList(),
         val hasSensitiveReads: Boolean = false,
         val createdAt: Long = System.currentTimeMillis(),
+        val runtime: AgentConversationRuntimeState = AgentConversationRuntimeState(),
     )
 
     class ActiveHandle(
@@ -197,6 +199,7 @@ internal object SubagentSessionStore {
                     createdAt = now,
                     updatedAt = now,
                 ),
+                runtime = record.runtime,
             )
         }
         return CreateOutcome.Created(createdPair.first, createdPair.second)
@@ -215,10 +218,10 @@ internal object SubagentSessionStore {
             if (activeHandles.containsKey(key)) return AcquireResumeOutcome.AlreadyRunning
         }
 
-        val dbEntity = if (context != null) {
+        val storedSession = if (context != null) {
             runCatching {
                 runBlocking {
-                    EtaDatabase.get(context).subagentSessionDao().findSession(sessionScopeKey, subagentId)
+                    EtaDatabase.get(context).subagentSessionDao().findWithRuntime(sessionScopeKey, subagentId)
                 }
             }.getOrNull()
         } else {
@@ -227,7 +230,8 @@ internal object SubagentSessionStore {
 
         synchronized(lock) {
             if (activeHandles.containsKey(key)) return AcquireResumeOutcome.AlreadyRunning
-            val restoredRecord = if (dbEntity != null) {
+            val restoredRecord = if (storedSession != null) {
+                val (dbEntity, runtimeJson) = storedSession
                 SessionRecord(
                     subagentId = dbEntity.subagentId,
                     sessionScopeKey = dbEntity.sessionScopeKey,
@@ -239,6 +243,8 @@ internal object SubagentSessionStore {
                     history = boundHistoryWithNotice(AgentConversationCodec.decodeTranscript(dbEntity.transcriptJson)),
                     hasSensitiveReads = dbEntity.hasSensitiveReads,
                     createdAt = dbEntity.createdAt,
+                    runtime = runCatching { AgentConversationRuntimeState.decode(runtimeJson) }
+                        .getOrDefault(AgentConversationRuntimeState()),
                 )
             } else {
                 memoryBuckets[sessionScopeKey]?.records?.get(subagentId)
@@ -326,6 +332,7 @@ internal object SubagentSessionStore {
                     createdAt = record.createdAt,
                     updatedAt = now,
                 ),
+                runtime = record.runtime,
             )
         }
     }
@@ -480,10 +487,14 @@ internal object SubagentSessionStore {
         }
     }
 
-    private fun persistToRoom(context: Context, entity: SubagentSessionEntity) {
+    private fun persistToRoom(
+        context: Context,
+        entity: SubagentSessionEntity,
+        runtime: AgentConversationRuntimeState = AgentConversationRuntimeState(),
+    ) {
         runCatching {
             runBlocking {
-                EtaDatabase.get(context).subagentSessionDao().upsert(entity)
+                EtaDatabase.get(context).subagentSessionDao().upsertWithRuntime(entity, runtime.encode())
             }
         }.onFailure { err ->
             AndroidAgentLogger.warn("Subagent session persist failed: type=${err.javaClass.simpleName}")
