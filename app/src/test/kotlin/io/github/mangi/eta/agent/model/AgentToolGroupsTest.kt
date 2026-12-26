@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model
 
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentConversationToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolDirectory
@@ -55,6 +56,7 @@ class AgentToolGroupsTest {
             ScheduledTaskToolCatalog.appendSelfRunTools(it)
             ImageGenToolCatalog.appendTo(it)
             CharacterMemoryTools.appendSchemas(it)
+            RemoteToolCatalog.append(it, RemoteToolCatalog.names)
         }
         val schemas = AgentToolDirectory.build(
             terminalTools = true, browserTools = true, deviceDirectTools = true,

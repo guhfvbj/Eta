@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.mcp.server
 
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.context.PersonalSearchTools
 import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
@@ -97,7 +98,7 @@ internal object McpServerToolPolicy {
         "memory_get", "memory_write", "character_memory_get", "character_memory_write",
         "skills_list", "skills_read", "skills_read_resource", "skills_list_curated",
         "skills_inspect_github", "skills_install_from_github", "generate_image",
-    ) + AgentOpenVikingToolCatalog.names + AgentRecipeToolCatalog.names
+    ) + AgentOpenVikingToolCatalog.names + AgentRecipeToolCatalog.names + RemoteToolCatalog.names
 
     init {
         val overlap = tiers.keys.intersect(excludedToolNames)

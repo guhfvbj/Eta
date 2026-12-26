@@ -124,6 +124,8 @@ import io.github.mangi.eta.ui.screens.projects.ProjectEmptyChatState
 import io.github.mangi.eta.ui.screens.settings.AssistantOverlaySettingsScreen
 import io.github.mangi.eta.ui.screens.settings.ConversationTitleSettingsScreen
 import io.github.mangi.eta.ui.screens.skills.AgentSkillsScreen
+import io.github.mangi.eta.ui.screens.remote.RemoteDevicesScreen
+import io.github.mangi.eta.ui.screens.remote.RemoteApprovalDialog
 import io.github.mangi.eta.ui.screens.subagent.SubagentSettingsScreen
 import io.github.mangi.eta.ui.screens.terminal.LinuxEnvironmentScreen
 import io.github.mangi.eta.ui.screens.terminal.LinuxFilesScreen
@@ -671,6 +673,9 @@ fun AgentAppRoot(
                     }
                 },
             )
+        }
+        secondaryEntry<AppRoute.RemoteDevices>(swipeDismiss, showTopBarBackButton) {
+            RemoteDevicesScreen(onBack = onPop)
         }
         secondaryEntry<AppRoute.WebToolsSettings>(swipeDismiss, showTopBarBackButton) {
             WebToolsSettingsScreen(onBack = onPop)
@@ -1512,6 +1517,7 @@ fun AgentAppRoot(
         }
     }
 
+    RemoteApprovalDialog()
     val sceneBackdrop = currentGlassOverlayBackdrop()
     var retainedNotice by remember { mutableStateOf<String?>(null) }
     characterStore.notice?.let { retainedNotice = it }
@@ -1973,6 +1979,7 @@ internal fun AppRoute.isSettingsDetailRoute(): Boolean = when (this) {
     AppRoute.ToolRecipes,
     is AppRoute.ToolRecipeEdit,
     AppRoute.Tools,
+    AppRoute.RemoteDevices,
     AppRoute.WebToolsSettings,
     AppRoute.ImageGenSettings,
     AppRoute.ImageGenGallery,

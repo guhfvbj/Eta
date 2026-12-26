@@ -25,6 +25,9 @@ sealed interface AppRoute : NavKey {
     data class ToolRecipeEdit(val name: String) : AppRoute
 
     @Serializable
+    data object RemoteDevices : AppRoute
+
+    @Serializable
     data object WebToolsSettings : AppRoute
 
     @Serializable

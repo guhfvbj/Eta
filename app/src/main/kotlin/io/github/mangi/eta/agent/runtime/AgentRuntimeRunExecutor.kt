@@ -1,5 +1,8 @@
 package io.github.mangi.eta.agent.runtime
 
+import io.github.mangi.eta.agent.remote.RemoteAgentTools
+import io.github.mangi.eta.agent.remote.RemoteDevices
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.tool.AgentToolCapabilitiesCache
 import android.content.Context
 import io.github.mangi.eta.agent.memory.openviking.OpenVikingMemoryRun
@@ -396,6 +399,21 @@ internal class AgentRuntimeRunExecutor(
                 includeScheduledSelfRunTools = scheduledRunContext != null,
                 includeImageGenTool = imageGenEnabled,
             )
+            // Only an interactive chat may receive paired-device tools. Children inherit runTools alone.
+            val remote = if (uiPayload != null && !isJobNotice && roleplayContext == null &&
+                request.operation == AgentRuntimeWire.OP_CHAT
+            ) {
+                val devices = runCatching { RemoteDevices.all(appContext) }.getOrDefault(emptyList())
+                RemoteAgentTools(
+                    devices = devices,
+                    endpoint = { RemoteDevices.endpoint(appContext, it) },
+                    runId = request.runId,
+                    controller = runController,
+                    vision = request.config.supportsImageInput,
+                    terminalEnabled = { request.config.terminalTools && currentPermissions().terminalTools },
+                    enabled = { Prefs.isToolEnabled(it) },
+                )
+            } else null
             val scheduledToolFilter = scheduledRunContext?.toolFilter()
             val deviceProfile = AgentDeviceProfile.current()
             val extraSystemContext = listOfNotNull(
@@ -499,7 +517,9 @@ internal class AgentRuntimeRunExecutor(
                 },
             )
             val runToolExecutor = AgentModelClient.ToolExecutor { call ->
-                if (call.name == "ov_memory_store" && remoteMemory != null) {
+                if (call.name in RemoteToolCatalog.names) {
+                    remote?.execute(call) ?: AgentModelClient.ToolResult("""{"ok":false,"code":"TOOL_NOT_AVAILABLE"}""")
+                } else if (call.name == "ov_memory_store" && remoteMemory != null) {
                     remoteMemory.executeStore(call, routingExecutor)
                 } else if (call.name in ImageGenToolCatalog.names) {
                     if (!Prefs.isToolEnabled(call.name)) {
@@ -615,7 +635,7 @@ internal class AgentRuntimeRunExecutor(
                 openVikingEnabled = remoteMemory != null,
                 openVikingPrewarm = remoteMemory?.let { it::prewarm },
                 openVikingPromptAfterCompaction = remoteMemory?.let { it::systemPromptAfterCompaction },
-                additionalTools = runTools,
+                additionalTools = JSONArray(runTools.toString()).also { remote?.appendTo(it) },
                 executionContext = executor.terminalExecutionContext,
             ) { event ->
                 remoteMemory?.accept(event)

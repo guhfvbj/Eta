@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.tool
 
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolCatalog
@@ -18,6 +19,7 @@ class AgentToolRequirementsTest {
         val tools = catalog(root = true)
             .also { CharacterMemoryTools.appendSchemas(it) }
             .also { ImageGenToolCatalog.appendTo(it) }
+            .also { RemoteToolCatalog.append(it, RemoteToolCatalog.names) }
             .also { AgentRecipeToolCatalog.appendTo(it, recipeGroupsDeferred = false) }
         val executionOnly = setOf("input_text", "replace_text", "clear_text", "paste_text") +
             AgentConsolidatedTools.legacyToolNames

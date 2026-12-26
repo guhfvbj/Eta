@@ -8,6 +8,7 @@ import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
 import io.github.mangi.eta.data.model.ToolRecipeConstants
 import io.github.mangi.eta.agent.model.catalog.AgentPhoneToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentTerminalToolCatalog
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog
 import io.github.mangi.eta.agent.tool.AgentConsolidatedTools
@@ -59,6 +60,7 @@ internal object SubagentToolGuard {
         addAll(ScheduledTaskToolCatalog.manageNames)
         addAll(ScheduledTaskToolCatalog.selfRunNames)
         addAll(ImageGenToolCatalog.names)
+        addAll(RemoteToolCatalog.names)
     }
 
     fun evaluate(

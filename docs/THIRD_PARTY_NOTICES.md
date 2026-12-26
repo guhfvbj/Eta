@@ -149,3 +149,7 @@ Eta 不把下列工具打包进 APK。用户在 Linux 工具环境页面主动�
 JADX 的发行包许可证会随所需 CLI 文件一并保留；Apktool、smali 与 baksmali 的许可证和第三方声明保留在各自 JAR 制品中。Eta 仅提供经过校验的安装、命令入口和能力边界，不对这些工具重新授权。
 
 GitHub 的实际制品域名不可达或较慢时，安装器可能通过 `gh-proxy.com` 请求同一个公开 Release URL；Node.js 制品可能先通过 `cdn.npmmirror.com` 请求。下载入口会获知用户的网络地址及所请求的公开制品；Eta 不向其发送账号、Cookie、API Key 或其他 Eta 数据，并在落盘前继续校验内置的官方制品大小与 SHA-256。不希望使用下载入口的用户可以不安装对应可选档案。
+
+## 远程设备
+
+Eta 通过 [ConnectBot SSH Library](https://github.com/connectbot/cbssh) 连接已配对的 OpenSSH 设备。该库由 Kenny Root 和贡献者维护，采用 [Apache License 2.0](../app/src/main/assets/licenses/nimbus-jose-jwt-Apache-2.0.txt)。EasyTier 和 PatchedMagiskSSH 由用户独立安装。

@@ -1,5 +1,7 @@
 package io.github.mangi.eta.ui.screens.prompts
 
+import io.github.mangi.eta.agent.remote.RemoteDevices
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -118,7 +120,11 @@ private suspend fun loadEnvironment(context: Context, roleplay: Boolean): List<S
         additionalTools = JSONArray().also { tools ->
             if (deferMcp) mcp.appendTools(tools, null) else mcp.appendModelTools(tools)
             if (config.subagentTools && !roleplay) AgentSubagentToolCatalog.appendSchemas(tools)
-            if (!roleplay) ScheduledTaskToolCatalog.appendManageTool(tools)
+            if (!roleplay) {
+                ScheduledTaskToolCatalog.appendManageTool(tools)
+                val devices = runCatching { RemoteDevices.all(context) }.getOrDefault(emptyList())
+                RemoteToolCatalog.append(tools, RemoteToolCatalog.allowed(devices, config.terminalTools))
+            }
         },
         recipeGroupsDeferred = progressiveEnabled,
         recipesEnabled = recipesEnabled,

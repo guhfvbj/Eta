@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.tool
 
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,6 +49,7 @@ internal object AgentToolRequirements {
             "generate_image",
         )
         register(RootRequirement.NONE, *AgentOpenVikingToolCatalog.names.toTypedArray())
+        register(RootRequirement.NONE, *RemoteToolCatalog.names.toTypedArray())
         register(RootRequirement.NONE, *AgentRecipeToolCatalog.names.toTypedArray())
         register(
             RootRequirement.PARTIAL,

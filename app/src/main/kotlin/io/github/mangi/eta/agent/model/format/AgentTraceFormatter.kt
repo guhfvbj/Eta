@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.format
 
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentToolSearchCatalog
@@ -60,6 +61,12 @@ internal class AgentTraceFormatter(private val resolveGroupId: (String) -> Strin
             "web_search" -> AppStrings.get(R.string.trace_arg_web_search, "搜索网页")
             "fetch_url" -> summarizeFetchArguments(toolCall.argumentsJson)
             "open_uri" -> summarizeOpenUriArguments(toolCall.argumentsJson)
+            in RemoteToolCatalog.names -> {
+                val id = runCatching { JSONObject(toolCall.argumentsJson).optString("device_id") }
+                    .getOrNull()?.takeIf { it.matches(Regex("[a-f0-9]{12}")) }
+                val title = toolDisplayNameResource(toolCall.name)?.let { AppStrings.get(it, toolCall.name) }
+                listOfNotNull(title, id).joinToString(" · ")
+            }
             "app_functions" -> summarizeAppFunctionsArguments(toolCall.argumentsJson)
             in AgentTerminalToolCatalog.names -> summarizeTerminalArguments(toolCall.name, toolCall.argumentsJson)
             "run_command" -> AppStrings.get(R.string.trace_arg_run_command_android, "执行命令 · Android")
@@ -431,6 +438,15 @@ internal class AgentTraceFormatter(private val resolveGroupId: (String) -> Strin
             toolName
         }
         if (effectiveName == "web_search" || effectiveName == "fetch_url") return summarizeWebResult(effectiveName, json)
+        if (effectiveName in RemoteToolCatalog.names) {
+            val target = json?.optString("device_name")?.takeIf(String::isNotBlank)
+            val status = when {
+                json?.has("exit_code") == true -> "exit ${json.optInt("exit_code")}"
+                json?.optBoolean("ok") == true -> AppStrings.get(R.string.trace_res_done, "完成")
+                else -> summarizeFailure(json)
+            }
+            return listOfNotNull(target, status).joinToString(" · ")
+        }
         if (effectiveName == "app_functions") return summarizeAppFunctionsResult(json)
         // 终端 exit_code != 0 时 ok=false 但没有 code 字段，必须走专用分支保留退出码与输出
         if (effectiveName in AgentTerminalToolCatalog.names || effectiveName == "run_command") {

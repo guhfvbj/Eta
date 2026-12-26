@@ -589,6 +589,12 @@ private fun SettingsPageContent(
                     holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.Tools),
                 )
                 ArrowPreference(
+                    title = stringResource(R.string.remote_title),
+                    summary = stringResource(R.string.remote_summary),
+                    onClick = { onNavigate(AppRoute.RemoteDevices) },
+                    holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.RemoteDevices),
+                )
+                ArrowPreference(
                     title = stringResource(R.string.web_tools_settings_title),
                     onClick = { onNavigate(AppRoute.WebToolsSettings) },
                     holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.WebToolsSettings),
@@ -927,6 +933,7 @@ private fun AppRoute.settingsMasterEntry(): AppRoute? = when (this) {
     -> AppRoute.ScheduledTasks
 
     AppRoute.Tools -> AppRoute.Tools
+    AppRoute.RemoteDevices -> AppRoute.RemoteDevices
     AppRoute.WebToolsSettings -> AppRoute.WebToolsSettings
 
     AppRoute.ImageGenSettings,

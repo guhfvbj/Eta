@@ -164,6 +164,10 @@ androidComponents {
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
     implementation(libs.jsoup)
+    implementation(libs.cbssh) {
+        exclude(group = "com.google.crypto.tink", module = "tink")
+    }
+    runtimeOnly(libs.tink.android)
     implementation(libs.commons.compress)
     implementation(libs.xz)
     compileOnly(libs.libxposed.api)

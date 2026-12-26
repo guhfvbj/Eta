@@ -43,6 +43,16 @@ internal fun buildToolsState(context: Context): AgentToolsUiState =
                 ),
             ),
             ToolGroupUi(
+                id = "remote",
+                title = context.getString(R.string.remote_title),
+                tools = listOf(
+                    ToolItemUi("remote_devices", context.getString(R.string.tool_remote_devices), context.getString(R.string.tool_remote_devices_description)),
+                    ToolItemUi("remote_observe_screen", context.getString(R.string.tool_remote_observe_screen), context.getString(R.string.tool_remote_observe_screen_description)),
+                    ToolItemUi("remote_input", context.getString(R.string.tool_remote_input), context.getString(R.string.tool_remote_input_description)),
+                    ToolItemUi("remote_terminal", context.getString(R.string.tool_remote_terminal), context.getString(R.string.tool_remote_terminal_description)),
+                ),
+            ),
+            ToolGroupUi(
                 id = "web",
                 title = context.getString(R.string.state_web_browsing_e56105),
                 tools = listOf(

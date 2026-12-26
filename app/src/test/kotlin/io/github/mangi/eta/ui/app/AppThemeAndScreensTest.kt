@@ -44,6 +44,7 @@ import io.github.mangi.eta.data.model.AppearanceThemeMode
 import io.github.mangi.eta.data.model.normalizeAppearanceDensityScale
 import io.github.mangi.eta.ui.screens.settings.AppearanceSettingsScreen
 import io.github.mangi.eta.ui.screens.settings.SettingsScreen
+import io.github.mangi.eta.ui.screens.remote.RemoteDevicesScreen
 import io.github.mangi.eta.ui.model.AgentMemoryUiState
 import io.github.mangi.eta.ui.model.AgentSkillsUiState
 import io.github.mangi.eta.ui.model.AgentToolsUiState
@@ -341,6 +342,7 @@ class AppThemeAndScreensTest {
                             40 -> PromptEffectiveScreen(onBack = {}, onOpenSegment = { _, _ -> })
                             41 -> PromptEffectiveItemScreen(segment = -1, fileName = "snapshot-test.json", onBack = {})
                             42 -> PromptIntegrityScreen(onBack = {})
+                            44 -> RemoteDevicesScreen(onBack = { backPressedCount++ })
                             43 -> ProviderModelEditScreen(providerId = "builtin-openai", modelId = null, onBack = {})
                         }
                     }
@@ -348,7 +350,7 @@ class AppThemeAndScreensTest {
             }
 
             activity.setContentView(view)
-            for (index in 0..43) {
+            for (index in 0..44) {
                 screenIndex = index
                 repeat(3) { composeFrame(activity, frameClock) }
                 assertEquals(baseDensity, pageDensity, 0.001f)
@@ -373,6 +375,7 @@ class AppThemeAndScreensTest {
                     assertTrue(showsText(activity, R.string.prompt_preset_editor_new) ||
                         showsText(activity, R.string.prompt_preset_editor_title))
                 }
+                if (index == 44) assertTrue(showsText(activity, R.string.remote_title))
                 if (index == 43) assertTrue(showsText(activity, R.string.page_add_model_532a64))
                 if (index == 30) assertTrue(showsText(activity, R.string.openviking_settings_title))
                 if (index == 31) {

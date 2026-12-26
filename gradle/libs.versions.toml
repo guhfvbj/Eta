@@ -19,6 +19,8 @@ datastore = "1.3.0"
 okhttp = "5.5.1"
 nimbusJoseJwt = "10.11"
 jsoup = "1.24.1"
+cbssh = "0.6.16"
+tink = "1.24.0"
 desugarJdkLibs = "2.1.5"
 kotlinx-serialization = "1.13.0"
 kotlinx-coroutines = "1.11.0"
@@ -31,6 +33,8 @@ commonsCompress = "1.28.0"
 xz = "1.12"
 
 [libraries]
+tink-android = { group = "com.google.crypto.tink", name = "tink-android", version.ref = "tink" }
+cbssh = { group = "org.connectbot.sshlib", name = "sshlib", version.ref = "cbssh" }
 kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }

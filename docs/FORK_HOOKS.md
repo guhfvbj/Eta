@@ -228,3 +228,11 @@ symlink dependencies. Leave the property unset on POSIX hosts for full
 coverage. Unit-test workers have a 1 GiB heap. Keep compaction and recovery
 assertions deterministic and exercise Room validation, provider projection,
 tool exposure, memory sync, background delivery and the three resource locales.
+
+## Paired Android devices
+
+See [多设备管理](REMOTE_DEVICES.md) for enrollment, limits and on-device checks.
+The main UI run appends remote schemas after child tool selection. The remote
+group uses the standard tool directory, search and forwarding path. Keep device
+profiles out of Room v38 and backups. Use the same host pin for every connection,
+including status checks, and never replay a write after an ambiguous disconnect.

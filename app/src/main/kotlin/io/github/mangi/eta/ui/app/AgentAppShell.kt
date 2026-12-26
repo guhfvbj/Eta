@@ -539,6 +539,7 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.PromptEffectiveItem -> stringResource(R.string.prompt_effective_title)
     is AppRoute.ToolRecipes -> stringResource(R.string.route_tool_recipes)
     is AppRoute.ToolRecipeEdit -> stringResource(R.string.recipe_edit_title, route.name)
+    is AppRoute.RemoteDevices -> stringResource(R.string.remote_title)
     is AppRoute.WebToolsSettings -> stringResource(R.string.web_tools_settings_title)
     is AppRoute.ImageGenSettings -> stringResource(R.string.image_gen_settings_title)
     is AppRoute.ImageGenGallery -> stringResource(R.string.image_gen_gallery_title)

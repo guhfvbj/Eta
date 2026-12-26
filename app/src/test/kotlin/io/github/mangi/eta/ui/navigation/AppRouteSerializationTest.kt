@@ -48,6 +48,7 @@ class AppRouteSerializationTest {
             AppRoute.PromptIntegrity,
             AppRoute.ToolRecipes,
             AppRoute.ToolRecipeEdit("lookup_weather"),
+            AppRoute.RemoteDevices,
             AppRoute.WebToolsSettings,
             AppRoute.OpenVikingSettings,
             AppRoute.ImageGenSettings,

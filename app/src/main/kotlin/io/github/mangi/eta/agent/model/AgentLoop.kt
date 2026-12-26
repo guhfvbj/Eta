@@ -1148,6 +1148,7 @@ internal class AgentLoop(
         const val JOB_STEERING_PREFIX = "后台命令完成通知（系统注入，不是用户发言）："
         // Explicit opt-in only: shell, GUI, images, mutable memory/tasks and MCP remain barriers.
         private val PARALLEL_READ_TOOLS = setOf(
+            "remote_devices",
             "read_file", "stat_file", "list_directory", "glob_files", "grep_files",
             "get_current_context", "search_apps", "device_status", "network_info", "inspect_app",
             "top_memory_apps", "top_storage_apps", "get_display_state", "get_sound_state",

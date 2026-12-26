@@ -68,6 +68,10 @@ internal object AgentToolNaming {
     private val table: Map<String, String> = mapOf(
         "tools_use_group" to "技能与扩展|加载工具组",
         "tools_search" to "技能与扩展|搜索工具",
+        "remote_devices" to "应用与设备|列出远程设备",
+        "remote_observe_screen" to "应用与设备|观察远程屏幕",
+        "remote_input" to "应用与设备|远程手势与输入",
+        "remote_terminal" to "应用与设备|远程 Root 命令",
         "app_functions" to "应用与设备|应用功能",
         "device_info" to "应用与设备|查看设备信息",
         "device_control" to "应用与设备|控制设备",
