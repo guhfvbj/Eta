@@ -263,6 +263,35 @@ class EtaDatabaseMigrationTest {
     }
 
     @Test
+    fun missingMigrationDoesNotEraseTheOriginalDatabase() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val name = "unknown-${UUID.randomUUID()}.db"
+        try {
+            context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+                db.execSQL("CREATE TABLE conversations (id TEXT PRIMARY KEY)")
+                db.execSQL("INSERT INTO conversations VALUES ('keep-me')")
+                db.version = 5
+            }
+            val database = EtaDatabase.openDatabase(context, name)
+            try {
+                val failure = runCatching { database.openHelper.writableDatabase }.exceptionOrNull()
+                org.junit.Assert.assertNotNull(failure)
+            } finally {
+                database.close()
+            }
+            context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+                assertEquals(5, db.version)
+                db.rawQuery("SELECT id FROM conversations", null).use {
+                    check(it.moveToFirst())
+                    assertEquals("keep-me", it.getString(0))
+                }
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun official30To38ValidatesWithoutReplacingUserTables() = verifyUpgrade(30)
 
     @Test
@@ -344,7 +373,7 @@ class EtaDatabaseMigrationTest {
         try {
             verifyMigratedDatabase(context, name, start, fork, payload)
             // d5cc8c6cb already uses v38. Reopening must not require another migration.
-            val reopened = Room.databaseBuilder(context, EtaDatabase::class.java, name).build()
+            val reopened = EtaDatabase.openDatabase(context, name)
             try {
                 runBlocking(Dispatchers.IO) {
                     val dao = reopened.conversationDao()
@@ -361,13 +390,7 @@ class EtaDatabaseMigrationTest {
     }
 
     private fun verifyMigratedDatabase(context: Context, name: String, start: Int, fork: Boolean, payload: String) {
-        val database = Room.databaseBuilder(context, EtaDatabase::class.java, name)
-            .addMigrations(
-                EtaDatabase.MIGRATION_30_31, EtaDatabase.MIGRATION_31_32,
-                EtaDatabase.MIGRATION_32_33, EtaDatabase.MIGRATION_33_34,
-                EtaDatabase.MIGRATION_34_35, EtaDatabase.MIGRATION_35_36, EtaDatabase.MIGRATION_36_37,
-                EtaDatabase.MIGRATION_37_38,
-            ).build()
+        val database = EtaDatabase.openDatabase(context, name)
         try {
             // Opening via Room invokes generated schema validation, including defaults, FKs and indices.
             val db = database.openHelper.writableDatabase

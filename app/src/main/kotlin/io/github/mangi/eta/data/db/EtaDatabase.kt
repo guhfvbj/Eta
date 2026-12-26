@@ -58,10 +58,15 @@ internal abstract class EtaDatabase : RoomDatabase() {
 
         fun get(context: Context): EtaDatabase =
             instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
+                instance ?: openDatabase(context, "eta.db").also { instance = it }
+            }
+
+        // Unknown or newer schemas must remain intact for recovery with a compatible build.
+        internal fun openDatabase(context: Context, name: String): EtaDatabase =
+                Room.databaseBuilder(
                     context.applicationContext,
                     EtaDatabase::class.java,
-                    "eta.db",
+                    name,
                 )
                     .addMigrations(
                         MIGRATION_6_7,
@@ -107,10 +112,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                             createSubagentCleanup(db)
                         }
                     })
-                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
-                    .also { instance = it }
-            }
 
         @VisibleForTesting
         internal fun closeForTests() {

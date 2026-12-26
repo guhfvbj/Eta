@@ -2,7 +2,20 @@
 
 The integration baseline is official `upstream/main` at `043e9e955` (PR #432).
 The fork input is `feat/fork-on-v4.0.2` at `d5cc8c6cb`. Its common base with
-upstream is `2e2b81f55`. This merge covers Phase 1 only.
+upstream is `2e2b81f55`. Commit `53119bc9a` already has `043e9e955` as its sole parent.
+
+### Integration review
+
+The two diffs from `2e2b81f55` cover 370 fork paths and 140 upstream paths
+(14 commits including the merge). 52 paths overlap. Of the remaining 88
+upstream paths, only the runtime documentation differs in the fork.
+The integration drops the unused ModelFeatureCompletion/ModelFeatureJson
+helpers and their test. Failure classification and retries follow upstream.
+The sections below map the retained changes and their interactions.
+
+Reproduce the inventories with `git diff --name-status 2e2b81f55 d5cc8c6cb`,
+`git log --oneline 2e2b81f55..043e9e955` and `git diff 043e9e955 53119bc9a`.
+
 Keep the official application ID `io.github.mangi.eta`, version name `4.0.2`
 and version code `2026121601`. Room has its own version sequence.
 
@@ -13,6 +26,9 @@ chooses migrations by the database version alone. **Both official v4.0.2 and
 the v4.0.1 fork report version 37.** A device running either one enters
 `MIGRATION_37_38` directly. Inspect columns inside that step.
 The fork input `d5cc8c6cb` itself is already v38 and shares the target schema.
+Use the production migration chain in fixture upgrades and reopen checks.
+An unknown version without a migration must fail to open and keep the original
+database available for recovery. Never fall back to destructive migration.
 
 The upstream compaction status uses the existing `conversation_messages.arguments_summary`.
 `ConversationDao.statsRowsPage` selects it as `compaction_payload` for context
