@@ -21,8 +21,14 @@ internal object SessionStatusProtocol {
      * 状态行不作为独立行进入 stdin——交互式命令（read、REPL 等）读 stdin 时不会吃掉标记，
      * 会话运行期间写入的用户输入也完整留给前台进程。
      */
-    fun commandLine(marker: String, command: String): String =
-        "eval ${shellQuote(command)}; eta_ec=\$?; printf '\\n$marker:%s:%s\\n' \"\$eta_ec\" \"\$PWD\""
+    fun commandLine(marker: String, command: String, separateStderr: Boolean = false): String {
+        val eval = "eval ${shellQuote(command)}"
+        val status = "printf '\\n$marker:%s:%s\\n' \"\$eta_ec\" \"\$PWD\""
+        if (!separateStderr) return "$eval; eta_ec=\$?; $status"
+        // Keep a copy of the original error pipe only inside this block. A command may
+        // redirect its own stderr. The two reader threads still need distinct boundaries.
+        return "{ $eval 2>&9 9>&-; eta_ec=\$?; command printf '\\n$marker\\n' >&9; $status; } 9>&2"
+    }
 
     fun isStatusLine(line: String, marker: String): Boolean = line.startsWith("$marker:")
 
@@ -45,7 +51,38 @@ internal object SessionStatusProtocol {
 internal class ByteArrayOutputCollector {
     private val output = ByteArrayOutputStream()
     private var totalBytesRead = 0L
-    private var truncated = false
+    private var boundary: ByteArray? = null
+    private var matched = 0
+    private var payloadLength: Long? = null
+
+    @Synchronized
+    fun expectEndLine(marker: String) {
+        require(marker.isNotEmpty() && '\n' !in marker)
+        boundary = "\n$marker\n".toByteArray()
+        matched = 0
+        payloadLength = null
+    }
+
+    @Synchronized
+    fun hasEndLine(): Boolean = payloadLength != null
+
+    // The line can span pipe reads or follow a truncated payload. Only the leading
+    // newline can start another candidate inside a partial match.
+    private fun scanEndLine(buffer: ByteArray, read: Int) {
+        val end = boundary ?: return
+        for (i in 0 until read) {
+            matched = when (buffer[i]) {
+                end[matched] -> matched + 1
+                end[0] -> 1
+                else -> 0
+            }
+            if (matched == end.size) {
+                payloadLength = totalBytesRead + i + 1 - end.size
+                boundary = null
+                return
+            }
+        }
+    }
 
     fun readFrom(
         input: java.io.InputStream,
@@ -59,13 +96,11 @@ internal class ByteArrayOutputCollector {
                 if (read < 0) break
                 onBytes?.invoke(buffer, read)
                 synchronized(this) {
+                    scanEndLine(buffer, read)
                     totalBytesRead += read.toLong()
                     val allowed = (maxBytes - output.size()).coerceAtLeast(0)
                     if (allowed > 0) {
                         output.write(buffer, 0, read.coerceAtMost(allowed))
-                    }
-                    if (read > allowed) {
-                        truncated = true
                     }
                 }
             }
@@ -74,19 +109,25 @@ internal class ByteArrayOutputCollector {
         }
     }
 
-    fun bytes(): ByteArray = synchronized(this) { output.toByteArray() }
+    fun bytes(): ByteArray = synchronized(this) {
+        val data = output.toByteArray()
+        val end = payloadLength
+        if (end != null && end < data.size) data.copyOf(end.toInt()) else data
+    }
 
     fun text(): String = bytes().decodeUtf8Safe()
 
     fun totalBytesRead(): Long = synchronized(this) { totalBytesRead }
 
-    fun isTruncated(): Boolean = synchronized(this) { truncated }
+    fun isTruncated(): Boolean = synchronized(this) { (payloadLength ?: totalBytesRead) > output.size() }
 
     fun clear() {
         synchronized(this) {
             output.reset()
             totalBytesRead = 0
-            truncated = false
+            boundary = null
+            matched = 0
+            payloadLength = null
         }
     }
 }

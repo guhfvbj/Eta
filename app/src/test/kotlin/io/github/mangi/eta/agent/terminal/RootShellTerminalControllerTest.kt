@@ -83,6 +83,29 @@ class RootShellTerminalControllerTest {
     }
 
     @Category(PosixIntegrationTest::class)
+    @Test fun sessionKeepsErrorStreamBoundariesAfterRedirectAndTruncation() {
+        val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
+        try {
+            val id = JSONObject(controller.executeTool("terminal", JSONObject()
+                .put("action", "open").put("cwd", temporaryFolder.root.path))).getString("session_id")
+            fun run(command: String) = JSONObject(controller.executeTool("terminal", JSONObject()
+                .put("session_id", id).put("timeout_ms", 5000).put("command", command)))
+            val redirected = run("exec 2>/dev/null; printf hidden >&2; printf visible")
+            assertEquals("visible", redirected.getString("stdout"))
+            assertEquals("", redirected.getString("stderr"))
+            val large = run("head -c 1100000 /dev/zero | tr '\\000' e >&2")
+            assertTrue(large.optString("status"), large.getBoolean("ok"))
+            assertTrue(large.getBoolean("stderr_truncated"))
+            assertFalse(large.getBoolean("session_closed"))
+            val last = run("printf '新输出😀' >&2; false")
+            assertEquals(1, last.getInt("exit_code"))
+            assertEquals("新输出😀", last.getString("stderr"))
+            assertEquals("", last.getString("stdout"))
+            assertFalse(last.getBoolean("stderr_truncated"))
+        } finally { controller.closeAll() }
+    }
+
+    @Category(PosixIntegrationTest::class)
     @Test
     fun sessionExecKeepsShellEnvironment() {
         val controller = RootShellTerminalController(NoopLogger)
@@ -504,17 +527,27 @@ class RootShellTerminalControllerTest {
     @Test fun promotionContinuesTheSameProcessAfterForegroundTimeoutAndControllerClose() {
         withBackgroundController { controller, jobs ->
             val launches = File(temporaryFolder.root, "launches")
-            val result = JSONObject(controller.executeTool("terminal", JSONObject()
-                .put("command", "printf launch >> ${shellQuote(launches.path)}; printf ready; sleep 0.6; printf '完成😀'")
-                .put("promote_on_timeout", true).put("timeout_ms", 80).put("cwd", temporaryFolder.root.path)))
-            assertTrue(result.toString(), result.getBoolean("ok"))
-            assertEquals("promoted", result.getString("status"))
-            assertTrue(result.getBoolean("promoted"))
-            assertFalse(result.getBoolean("timed_out"))
-            assertTrue(result.getString("output_tail").contains("ready"))
-            assertTrue(File(result.getString("output_path")).exists())
+            val release = File(temporaryFolder.root, "release")
+            // Gate completion on controller.closeAll() instead of racing process startup and sleep.
+            val command = "printf launch >> ${shellQuote(launches.path)}; printf ready; " +
+                "i=0; while [ ! -f ${shellQuote(release.path)} ]; do " +
+                "i=\$((i+1)); [ \$i -lt 300 ] || exit 1; sleep 0.05; done; printf '完成😀'"
+            val result = try {
+                val promoted = JSONObject(controller.executeTool("terminal", JSONObject()
+                    .put("command", command).put("promote_on_timeout", true)
+                    .put("timeout_ms", 1500).put("cwd", temporaryFolder.root.path)))
+                assertTrue(promoted.toString(), promoted.getBoolean("ok"))
+                assertEquals("promoted", promoted.getString("status"))
+                assertTrue(promoted.getBoolean("promoted"))
+                assertFalse(promoted.getBoolean("timed_out"))
+                assertTrue(promoted.toString(), promoted.getString("output_tail").contains("ready"))
+                assertTrue(File(promoted.getString("output_path")).exists())
+                controller.closeAll()
+                promoted
+            } finally {
+                release.writeText("finish")
+            }
             val id = result.getString("job_id")
-            controller.closeAll()
             val waited = JSONObject(jobs.waitFor(id, 5000) { false })
             assertEquals("completed", waited.getString("status"))
             val output = JSONObject(jobs.read(id))

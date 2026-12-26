@@ -511,7 +511,8 @@ internal class RootShellTerminalController(
             val marker = SessionStatusProtocol.newMarker()
             val stdoutStart = session.stdout.text().length
             val stderrStart = session.stderr.text().length
-            val commandBlock = SessionStatusProtocol.commandLine(marker, command) + "\n"
+            session.stderr.expectEndLine(marker)
+            val commandBlock = SessionStatusProtocol.commandLine(marker, command, separateStderr = true) + "\n"
             runCatching {
                 session.process.outputStream.write(commandBlock.toByteArray(Charsets.UTF_8))
                 session.process.outputStream.flush()
@@ -553,12 +554,8 @@ internal class RootShellTerminalController(
                 val status = if (markerEnd >= 0) {
                     SessionStatusProtocol.parseStatusLine(stdoutDelta.substring(markerStart, markerEnd), marker)
                 } else null
-                if (status != null) {
-                    // stdout/stderr readers are independent. Allow the stderr tail to drain,
-                    // extending the short grace only if bytes are still arriving.
-                    val stderrBytes = session.stderr.totalBytesRead()
-                    Thread.sleep(10)
-                    if (session.stderr.totalBytesRead() != stderrBytes) Thread.sleep(10)
+                // A stdout status does not imply that the independent stderr pipe has drained.
+                if (status != null && session.stderr.hasEndLine()) {
                     val exitCode = status.exitCode
                     val cwd = status.cwd ?: session.cwd
                     val cleanedStdout = stdoutDelta.take(markerStart).trimEnd()

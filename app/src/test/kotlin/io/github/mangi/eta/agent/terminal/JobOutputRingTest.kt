@@ -107,4 +107,28 @@ class JobOutputRingTest {
         assertEquals(9L, collector.totalBytesRead())
         assertTrue(collector.isTruncated())
     }
+
+    @Test fun sessionBoundaryCanSpanReadsAndDoesNotCountAgainstTheOutputLimit() {
+        val collector = ByteArrayOutputCollector()
+        val marker = SessionStatusProtocol.newMarker()
+        val payload = "测试\n__ETA_STATUS_not_a_marker\n"
+        val size = payload.toByteArray().size
+        collector.expectEndLine(marker)
+        collector.readFrom((payload + "\n" + marker.take(3)).byteInputStream(), size)
+        assertFalse(collector.hasEndLine())
+        collector.readFrom(marker.drop(3).byteInputStream(), size)
+        assertFalse(collector.hasEndLine())
+        collector.readFrom("\n".byteInputStream(), size)
+        assertTrue(collector.hasEndLine())
+        assertFalse(collector.isTruncated())
+        assertEquals(payload, collector.text())
+
+        collector.clear()
+        assertFalse(collector.hasEndLine())
+        collector.expectEndLine(marker)
+        collector.readFrom("abcdefgh\n$marker\n".byteInputStream(), 4)
+        assertTrue(collector.hasEndLine())
+        assertTrue(collector.isTruncated())
+        assertEquals("abcd", collector.text())
+    }
 }
