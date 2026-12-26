@@ -77,6 +77,16 @@ internal data class SubagentActivitySnapshot(
     val isActive: Boolean
         get() = status == STATUS_RUNNING || status == STATUS_QUEUED
 
+    fun terminated(reason: String, cancelled: Boolean): SubagentActivitySnapshot =
+        if (!isActive) this else copy(
+            status = if (cancelled) STATUS_CANCELLED else STATUS_FAILED,
+            stopReason = if (cancelled) STOP_PARENT_CANCELLED else STOP_PROVIDER_ERROR,
+            currentAction = reason,
+            error = reason,
+            steps = steps.map { if (it.status == SubagentStepSnapshot.STATUS_RUNNING)
+                it.copy(status = SubagentStepSnapshot.STATUS_FAILED) else it },
+        )
+
     fun encode(): String = json.encodeToString(this)
 
     fun encodeSteps(): String = json.encodeToString(steps)

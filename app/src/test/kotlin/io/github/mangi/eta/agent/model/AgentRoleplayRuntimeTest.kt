@@ -67,6 +67,8 @@ class AgentRoleplayRuntimeTest {
             assertTrue("observe_screen" in names)
             assertTrue("memory_get" in names)
             assertFalse("memory_write" in names)
+            assertTrue("mind_read" in names)
+            assertFalse(names.any { it in setOf("mind_update", "mind_write_brief", "mind_forget") })
             assertTrue(CharacterMemoryTools.WRITE in names)
             reply("我们走吧。")
         }
@@ -82,6 +84,24 @@ class AgentRoleplayRuntimeTest {
             operationId = "run-one",
         )
         assertEquals("assistant-run-one-1", response.transcript.single().messageId)
+    }
+
+    @Test
+    fun roleplayKeepsReadOnlyMindWhenLocalMemoryIsPaused() {
+        AgentModelClient.complete(
+            config = config(),
+            prompt = "同行",
+            roleplayContext = roleplay(),
+            mindToolsEnabled = true,
+            provider = provider { request ->
+                val names = request.tools.map { it.name }
+                assertEquals(listOf("mind_read"), names.filter { it.startsWith("mind_") })
+                assertFalse(names.any { it.startsWith("ov_") || it.startsWith("memory_") })
+                assertTrue(request.messages.toString().contains("<mind>"))
+                reply("我们走吧。")
+            },
+            toolExecutor = { error("本次不应执行工具") },
+        )
     }
 
     @Test
@@ -170,7 +190,9 @@ class AgentRoleplayRuntimeTest {
         val toolCallIndex = first.indexOfFirst { it is AgentMessage.Assistant && it.toolCalls.isNotEmpty() }
         assertTrue(first[toolCallIndex + 1] is AgentMessage.ToolResult)
         source += AgentMessage.userText("我们去钟楼")
-        assertTrue(context.projectMessages(source).toString().contains("塔顶住着信使"))
+        val prefix = context.projectMessages(source, prefixEnd = 4)
+        assertTrue(prefix.toString().contains("塔顶住着信使"))
+        assertEquals(context.projectMessages(source).take(4), prefix)
     }
 
     @Test

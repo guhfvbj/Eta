@@ -1,8 +1,12 @@
 package io.github.mangi.eta
 
+import io.github.mangi.eta.agent.runtime.AgentJobNotice
+import io.github.mangi.eta.agent.runtime.AgentJobWakeCoordinator
 import android.content.Context
+import io.github.mangi.eta.agent.prompt.AgentRequestSnapshot
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.mind.MindPulseCoordinator
+import io.github.mangi.eta.agent.memory.openviking.OpenVikingSyncScheduler
 import io.github.mangi.eta.agent.skill.SkillRuntime
 import io.github.mangi.eta.agent.terminal.TerminalRuntime
 import io.github.mangi.eta.agent.voice.asr.SpeechOssUpload
@@ -64,10 +68,18 @@ internal class AppContainer(
     }
 
     private fun scheduleBackgroundWarmup() {
+        applicationScope.launch { AgentRequestSnapshot.init(appContext) }
+        applicationScope.launch { OpenVikingSyncScheduler.observeSettings(appContext) }
         applicationScope.launch {
             // 先等 Root 探测结果：启动时与探测抢跑会把无法确认的 root 任务当作运行中。
             RootAccess.awaitOrRetryIfPreviouslyGranted(appContext)
-            TerminalRuntime.backgroundJobs(appContext).resume()
+            val jobs = TerminalRuntime.backgroundJobs(appContext)
+            jobs.completionSink = AgentJobWakeCoordinator(
+                context = appContext,
+                notice = { task -> AgentJobNotice.build(task, jobs.completionOutput(task)) },
+                canDeliver = jobs::canDeliverCompletion,
+            )
+            jobs.resume()
         }
         applicationScope.launch {
             runCatching {

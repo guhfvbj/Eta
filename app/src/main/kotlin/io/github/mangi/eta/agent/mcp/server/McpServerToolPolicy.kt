@@ -1,8 +1,12 @@
 package io.github.mangi.eta.agent.mcp.server
 
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.context.PersonalSearchTools
 import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentMindToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentPhoneToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentTerminalToolCatalog
 import io.github.mangi.eta.agent.tool.AgentConsolidatedTools
 import org.json.JSONObject
@@ -87,6 +91,19 @@ internal object McpServerToolPolicy {
                     )
                 ).toSet(),
         )
+    }
+
+    /** 明确不通过本地 Eta MCP 服务对外暴露的内部 Agent 工具（记忆、Skills、生图、OpenViking、自建配方等）。 */
+    val excludedToolNames: Set<String> = setOf(
+        "app_functions",
+        "memory_get", "memory_write", "character_memory_get", "character_memory_write",
+        "skills_list", "skills_read", "skills_read_resource", "skills_list_curated",
+        "skills_inspect_github", "skills_install_from_github", "generate_image",
+    ) + AgentMindToolCatalog.names + AgentOpenVikingToolCatalog.names + AgentRecipeToolCatalog.names + RemoteToolCatalog.names
+
+    init {
+        val overlap = tiers.keys.intersect(excludedToolNames)
+        check(overlap.isEmpty()) { "MCP exposure tiers overlap excluded tools: $overlap" }
     }
 
     val classifiedToolNames: Set<String>

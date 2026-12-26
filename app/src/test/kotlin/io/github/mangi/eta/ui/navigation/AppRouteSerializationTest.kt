@@ -8,6 +8,15 @@ import org.junit.Test
 
 class AppRouteSerializationTest {
     @Test
+    fun promptRoutesKeepOptionalDefaultsWhenRestored() {
+        fun decode(name: String, parameters: String = "") = Json.decodeFromString<AppRoute>(
+            """{"type":"io.github.mangi.eta.ui.navigation.AppRoute.$name"$parameters}""",
+        )
+        assertEquals(AppRoute.PromptPresetEditor(), decode("PromptPresetEditor"))
+        assertEquals(AppRoute.PromptEffectiveItem(-1), decode("PromptEffectiveItem", ""","segment":-1"""))
+    }
+
+    @Test
     fun legacyBrowserRouteRestoresTheManualPage() {
         val restored = Json.decodeFromString<AppRoute>(
             """{"type":"io.github.mangi.eta.ui.navigation.AppRoute.Browser"}""",
@@ -24,7 +33,24 @@ class AppRouteSerializationTest {
             AppRoute.Browser("conversation-b"),
             AppRoute.Terminal,
             AppRoute.Tools,
+            AppRoute.PromptStudio,
+            AppRoute.PromptEditor,
+            AppRoute.PromptVersions,
+            AppRoute.PromptPresets,
+            AppRoute.PromptPresetEditor(),
+            AppRoute.PromptPresetEditor("coding", builtin = true),
+            AppRoute.PromptPresetEditor("User preset"),
+            AppRoute.PromptSnapshots,
+            AppRoute.PromptSnapshotDetail("snapshot-123.json"),
+            AppRoute.PromptEffective,
+            AppRoute.PromptEffectiveItem(-1),
+            AppRoute.PromptEffectiveItem(2, "snapshot-123.json"),
+            AppRoute.PromptIntegrity,
+            AppRoute.ToolRecipes,
+            AppRoute.ToolRecipeEdit("lookup_weather"),
+            AppRoute.RemoteDevices,
             AppRoute.WebToolsSettings,
+            AppRoute.OpenVikingSettings,
             AppRoute.ImageGenSettings,
             AppRoute.ImageGenGallery,
             AppRoute.Skills,
@@ -53,6 +79,7 @@ class AppRouteSerializationTest {
             AppRoute.DataBackup,
             AppRoute.Memory,
             AppRoute.LinuxEnvironment,
+            AppRoute.LocalMagpie,
             AppRoute.SharedFolders,
             AppRoute.Workspace,
             AppRoute.LinuxFiles("alpine"),
@@ -61,6 +88,8 @@ class AppRouteSerializationTest {
             AppRoute.CommunityCatalogProvider("provider"),
             AppRoute.McpServers,
             AppRoute.McpServerDetail("mcp-server"),
+            AppRoute.McpServerHost,
+            AppRoute.McpServerCalls,
             AppRoute.ModelProviderDetail("provider"),
             AppRoute.ModelProviderNew(NewProviderType.Custom),
             AppRoute.ModelProviderNew(NewProviderType.OpenAiCompatible),

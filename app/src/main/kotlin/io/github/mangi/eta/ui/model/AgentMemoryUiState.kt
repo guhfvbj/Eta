@@ -117,6 +117,8 @@ internal data class AgentMemoryUiState(
     val mindSettings: MindSettings = MindSettings(),
     val pulseState: MindPulseUiState = MindPulseUiState.Idle,
     val callbacks: MindStudioCallbacks = MindStudioCallbacks.Empty,
+    val openVikingActive: Boolean = false,
+    val openVikingSummary: String = "",
 ) {
     val activeVolumeState: MindVolumeUiState?
         get() = volumes[activeVolume]

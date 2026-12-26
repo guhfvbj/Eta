@@ -130,6 +130,9 @@ class MindVaultRepositoryTest {
                 expectedRevision = rev,
                 reason = "step_$step",
             ) as MindWriteResult.Success
+            val persisted = MindVaultRepository.snapshot(appContext, MindVolume.FOCUS)
+            assertEquals(res.snapshot.content, persisted.content)
+            assertEquals(res.snapshot.revision, persisted.revision)
             rev = res.snapshot.revision
         }
 
@@ -160,6 +163,7 @@ class MindVaultRepositoryTest {
             expectedCurrentRevision = rev,
         ) as MindWriteResult.Success
         assertEquals(oldestContent, rolledBack.snapshot.content)
+        assertEquals(oldestContent, MindVaultRepository.snapshot(appContext, MindVolume.FOCUS).content)
         // 回滚前的第 13 版也被自动记入最新历史快照，确保回滚本身同样可逆。
         val latestAfterRollback = MindVaultRepository.listHistory(appContext, MindVolume.FOCUS).first()
         assertEquals("rollback", latestAfterRollback.reason)

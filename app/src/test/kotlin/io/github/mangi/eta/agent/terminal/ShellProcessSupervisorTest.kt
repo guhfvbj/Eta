@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.terminal
 
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -16,6 +18,7 @@ import io.github.mangi.eta.agent.terminal.linux.LinuxLaunchDiagnostics
 
 class ShellProcessSupervisorTest {
     @get:Rule val temporary = TemporaryFolder()
+    @Category(PosixIntegrationTest::class)
     @Test
     fun missingSetsidFailsClosedWhenTreeFallbackIsDisabled() {
         val supervisor = ShellProcessSupervisor(
@@ -112,6 +115,7 @@ class ShellProcessSupervisorTest {
         )
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun interactiveRootConsoleAvoidsBusyBoxAshWithSigwinchBug() {
         val supervisor = ShellProcessSupervisor()
@@ -135,6 +139,7 @@ class ShellProcessSupervisorTest {
         assertTrue(payload.contains("ash -c 'id'"))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun interactiveLinuxChrootSelectsBashOnDebianAndFallsBackToShOnAlpine() {
         val supervisor = ShellProcessSupervisor()
@@ -198,6 +203,7 @@ class ShellProcessSupervisorTest {
         assertEquals("/bin/sh", sessionArgs.last())
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun interactiveLinuxPayloadUsesInteractiveModeAndXtermAndPassesSyntaxCheck() {
         val executable = File("/data/app/eta/lib/arm64/libeta_pty.so")
@@ -230,6 +236,7 @@ class ShellProcessSupervisorTest {
         }
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun chrootMountScriptEmitsStructuredStagesAndFallsBackFromDevRbindToBind() {
         val supervisor = ShellProcessSupervisor()

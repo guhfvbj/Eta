@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.terminal
 
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import io.github.mangi.eta.core.AgentLogger
 import java.io.File
 import org.json.JSONArray
@@ -14,6 +16,87 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class DetachedTaskSupervisorTest {
+    @Test fun recentCompletionsAreProtectedAboveTheSoftLimitWhileExpiredRecordsArePruned() {
+        val day = 24 * 60 * 60 * 1_000L
+        val now = 2 * day
+        val recent = (1..64).map { completedJob("recent-$it", now - it) }
+        val expired = completedJob("expired", now - day - 1)
+        val justFinished = completedJob("long-running-job", now - 1).let {
+            it.copy(task = it.task.copy(startedAt = 1L))
+        }
+        assertEquals(listOf("expired"),
+            DetachedTaskSupervisor.retentionVictims(recent + listOf(expired, justFinished), now).map { it.task.id })
+    }
+
+    @Test fun hardLimitPrunesOnlyTheOldestEligibleCompletions() {
+        val now = 2 * 24 * 60 * 60 * 1_000L
+        val recent = (0..128).map { completedJob("recent-$it", now - 1_000 + it) }
+        val awaitingNotification = completedJob("awaiting-notification", 1).let {
+            it.copy(task = it.task.copy(completionNotified = false))
+        }
+        val running = completedJob("running", 1).let {
+            it.copy(task = it.task.copy(completedAt = null), running = true)
+        }
+        assertEquals(listOf("recent-0", "recent-1", "recent-2"),
+            DetachedTaskSupervisor.retentionVictims(recent + listOf(awaitingNotification, running), now).map { it.task.id })
+    }
+
+    private fun completedJob(id: String, at: Long): DetachedTaskStatus = DetachedTaskStatus(
+        DetachedTask(id, Long.MAX_VALUE, "fixture", "true", "/tmp", "user", TerminalEnvironment.ANDROID,
+            "/tmp/$id.log", 0L, commandTask = true, completedAt = at, completionNotified = true),
+        running = false,
+    )
+
+    @Test fun oldTaskJsonDefaultsToWakeupWithoutOwnershipOrConsumption() {
+        val record = DetachedTask("legacy", Long.MAX_VALUE, "标记", "true", "/tmp", "user",
+            TerminalEnvironment.ANDROID, "/tmp/legacy.log", 1).toRecordJson()
+        listOf("conversation_id", "origin_run_id", "delivery", "consumed_at", "delivery_attempted_at").forEach(record::remove)
+        val task = record.toDetachedTask()
+        assertEquals(JobDelivery.WAKEUP, task.delivery)
+        assertEquals(null, task.conversationId)
+        assertEquals(null, task.originRunId)
+        assertEquals(null, task.consumedAt)
+        assertEquals(null, task.deliveryAttemptedAt)
+        assertEquals(JobDelivery.WAKEUP, JobDelivery.fromWire("新版本未知值"))
+        assertEquals(JobDelivery.WAKEUP, JobDelivery.fromWire(null))
+    }
+
+    @Test fun terminalConsumptionAndDeliveryAttemptAreIdempotentAcrossSupervisors() {
+        val file = File(temporaryFolder.root, "idempotent.json")
+        val task = DetachedTask("finished", Long.MAX_VALUE, "标记", "true", "/tmp", "user",
+            TerminalEnvironment.ANDROID, "/tmp/finished.log", 1, commandTask = true, completedAt = 2,
+            conversationId = "conversation", originRunId = "run", delivery = JobDelivery.QUIET)
+        file.writeText(JSONArray().put(task.toRecordJson()).put(task.copy(id = "running", completedAt = null).toRecordJson()).toString())
+        val first = DetachedTaskSupervisor(NoopLogger, file)
+        val second = DetachedTaskSupervisor(NoopLogger, file)
+        first.markConsumed("finished", 10)
+        second.markConsumed("finished", 20)
+        first.markDeliveryAttempted("finished", 30)
+        second.markDeliveryAttempted("finished", 40)
+        second.markConsumed("running", 10)
+        second.markDeliveryAttempted("running", 10)
+        assertEquals(10L, first.findTask("finished")!!.consumedAt)
+        assertEquals(30L, first.findTask("finished")!!.deliveryAttemptedAt)
+        assertEquals(null, first.findTask("running")!!.consumedAt)
+        assertEquals(null, first.findTask("running")!!.deliveryAttemptedAt)
+        assertEquals("conversation", first.findTask("finished")!!.conversationId)
+        assertEquals(JobDelivery.QUIET, first.findTask("finished")!!.delivery)
+    }
+
+    @Test fun commandWithoutOriginStillDefaultsToWakeup() {
+        val launcher = DetachedTaskSupervisor(NoopLogger, File(temporaryFolder.root, "default.json"),
+            daemonDir = File(temporaryFolder.root, "logs").path, rootAvailable = { false },
+            commandLauncher = ControlledCommandLauncher(completeImmediately = true))
+        val result = launcher.start("printf done", temporaryFolder.root.path, "user", TerminalEnvironment.ANDROID,
+            commandTask = true) as DaemonStartResult.Started
+        assertEquals(JobDelivery.WAKEUP, result.task.delivery)
+        assertEquals(null, result.task.originRunId)
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+        while (launcher.findTask(result.task.id)?.completedAt == null && System.nanoTime() < deadline) Thread.sleep(10)
+        assertTrue(launcher.findTask(result.task.id)?.completedAt != null)
+    }
+
+
 
     @get:Rule
     val temporaryFolder = TemporaryFolder()
@@ -71,6 +154,7 @@ class DetachedTaskSupervisorTest {
         assertEquals("ROOT_REQUIRED", (result as DaemonStartResult.Failed).code)
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun startedTaskKeepsRunningAfterLauncherExits() {
         val supervisor = newSupervisor()
@@ -94,6 +178,7 @@ class DetachedTaskSupervisorTest {
         assertTrue(supervisor.list().isEmpty())
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun logsRemainReadableAfterTaskExits() {
         val supervisor = newSupervisor()
@@ -119,6 +204,7 @@ class DetachedTaskSupervisorTest {
         assertFalse(supervisor.readLogs(task.id).ok)
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun runningTaskIsAdoptedByNewSupervisorInstance() {
         val first = newSupervisor()
@@ -140,6 +226,7 @@ class DetachedTaskSupervisorTest {
         assertTrue(second.stop(task.id))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun rejectsStartBeyondCapacity() {
         val supervisor = newSupervisor()
@@ -168,6 +255,7 @@ class DetachedTaskSupervisorTest {
         }
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun stopCleansRecordOfDeadTask() {
         val supervisor = newSupervisor()
@@ -178,6 +266,7 @@ class DetachedTaskSupervisorTest {
         assertTrue(supervisor.list().isEmpty())
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun stopWithMismatchedTokenDoesNotSignalProcess() {
         // PID 复用防护依赖 /proc/<pid>/environ 的 token 校验，无 /proc 的宿主上没有可校验通道。

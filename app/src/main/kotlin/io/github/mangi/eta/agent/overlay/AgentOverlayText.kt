@@ -1,10 +1,14 @@
 package io.github.mangi.eta.agent.overlay
 
 import android.content.res.Resources
+import io.github.mangi.eta.data.model.ToolRecipeConstants
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalResources
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.mcp.McpToolName
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
+import io.github.mangi.eta.agent.tool.AgentToolNaming
 
 /** 浮窗只保存语义状态，文案在渲染时根据当前系统语言解析。 */
 internal sealed interface AgentOverlayStatus {
@@ -48,9 +52,23 @@ internal fun AgentOverlayStatus.localizedText(resources: Resources): String = wh
 internal fun toolDisplayName(name: String): String = toolDisplayName(LocalResources.current, name)
 
 internal fun toolDisplayName(resources: Resources, name: String): String {
+    McpToolName.parse(name)?.let { return it.displayName() }
+    AgentToolNaming.groupDisplayName(name) { resources.getString(R.string.recipe_group_default) }?.let { return it }
     val resource = toolDisplayNameResource(name) ?: return io.github.mangi.eta.agent.model.catalog.AgentPhoneToolCatalog.entries.firstOrNull { it.name == name }?.title
-        ?: io.github.mangi.eta.agent.context.PersonalSearchTools.searches.firstOrNull { it.name == name }?.title ?: name
+        ?: io.github.mangi.eta.agent.context.PersonalSearchTools.searches.firstOrNull { it.name == name }?.title ?: name.removePrefix(ToolRecipeConstants.TOOL_PREFIX)
     return resources.getString(resource)
+}
+
+@Composable
+internal fun toolActivityDisplayName(name: String, summary: String): String =
+    toolActivityDisplayName(LocalResources.current, name, summary)
+
+internal fun toolActivityDisplayName(resources: Resources, name: String, summary: String): String {
+    McpToolName.parse(name)?.let { return it.displayName() }
+    if (name == AgentToolGroupCatalog.USE_GROUP && summary.isNotBlank()) {
+        return AgentToolNaming.groupDisplayName(summary) { resources.getString(R.string.recipe_group_default) } ?: summary
+    }
+    return summary.ifBlank { toolDisplayName(resources, name) }
 }
 
 @StringRes
@@ -81,10 +99,20 @@ internal fun toolDisplayNameResource(name: String): Int? = when (name) {
     "search_apps" -> R.string.tool_search_apps
     "launch_app" -> R.string.tool_launch_app
     "open_uri" -> R.string.tool_open_uri
+    "remote_devices" -> R.string.tool_remote_devices
+    "remote_observe_screen" -> R.string.tool_remote_observe_screen
+    "remote_input" -> R.string.tool_remote_input
+    "remote_terminal" -> R.string.tool_remote_terminal
     "app_functions" -> R.string.tool_app_functions
     "browser_use" -> R.string.tool_browser_use
     "web_search" -> R.string.tool_web_search
     "fetch_url" -> R.string.tool_fetch_url
+    "tools_use_group" -> R.string.tool_tools_use_group
+    "tools_search" -> R.string.tool_tools_search
+    "tool_call" -> R.string.tool_tool_call
+    "eta_author_tool" -> R.string.recipe_author_tool
+    "eta_list_recipes" -> R.string.recipe_list_tool
+    "eta_delete_recipe" -> R.string.recipe_delete_tool
     "generate_image" -> R.string.tool_generate_image
     "terminal" -> R.string.tool_terminal
     "terminal_job" -> R.string.tool_terminal_job
@@ -100,6 +128,14 @@ internal fun toolDisplayNameResource(name: String): Int? = when (name) {
     "list_directory" -> R.string.tool_list_directory
     "memory_get" -> R.string.tool_memory_get
     "memory_write" -> R.string.tool_memory_write
+    "ov_memory_recall" -> R.string.tool_ov_memory_recall
+    "ov_memory_store" -> R.string.tool_ov_memory_store
+    "ov_memory_forget" -> R.string.tool_ov_memory_forget
+    "ov_read" -> R.string.tool_ov_read
+    "ov_list" -> R.string.tool_ov_list
+    "ov_search" -> R.string.tool_ov_search
+    "ov_grep" -> R.string.tool_ov_grep
+    "ov_glob" -> R.string.tool_ov_glob
     "subagent" -> R.string.tool_subagent
     "subagent_profile" -> R.string.tool_subagent_profile
     "set_alarm" -> R.string.tool_set_alarm

@@ -133,6 +133,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.RotateLeft
 import top.yukonga.miuix.kmp.icon.symbol.Tune
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -342,10 +343,23 @@ internal fun AgentMemoryScreen(
         },
         topBarBottomContent = { backdrop ->
             val fallbackBackdrop = rememberLayerBackdrop()
-            Box(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                if (!state.isRawMarkdownMode) {
+                    PreferenceGroupItem(
+                        isFirst = true,
+                        isLast = true,
+                        modifier = Modifier.widthIn(max = MaxPageContentWidth),
+                    ) {
+                        ArrowPreference(
+                            title = stringResource(R.string.openviking_settings_title),
+                            summary = state.openVikingSummary.ifBlank { stringResource(R.string.openviking_status_disabled) },
+                            onClick = { onAction(AgentMemoryAction.OpenOpenVikingSettings) },
+                        )
+                    }
+                }
                 GlassSegmentedTabRow(
                     tabs = tabTitles,
                     selectedIndex = StudioTabsOrder.indexOf(activeVolume).coerceAtLeast(0),
@@ -602,6 +616,7 @@ internal fun AgentMemoryScreen(
                 memoryEnabled = state.enabled,
                 mindSettings = state.mindSettings,
                 onSetMemoryEnabled = { onAction(AgentMemoryAction.ToggleEnabled(it)) },
+                openVikingActive = state.openVikingActive,
                 onSetMindEnabled = state.callbacks.onSetMindEnabled,
                 onSetMultiSourceEnabled = state.callbacks.onSetMultiSourceEnabled,
                 onSetProactiveNotificationsEnabled = state.callbacks.onSetProactiveNotificationsEnabled,

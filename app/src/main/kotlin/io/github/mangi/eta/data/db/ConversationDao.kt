@@ -10,6 +10,19 @@ import androidx.room.Upsert
 
 @Dao
 internal interface ConversationDao : ChunkedTextDao {
+    @Query("SELECT COUNT(*) FROM conversations WHERE id = :id")
+    suspend fun conversationCount(id: String): Int
+
+    @Query(
+        "SELECT * FROM conversation_messages WHERE conversation_id = :conversationId AND type = 'user' " +
+            "ORDER BY sort_index DESC LIMIT 1",
+    )
+    suspend fun latestHumanMessageRow(conversationId: String): ConversationMessageEntity?
+
+    @Transaction
+    suspend fun latestHumanMessage(conversationId: String): ConversationMessageEntity? =
+        latestHumanMessageRow(conversationId)?.let { restoreMessage(it) }
+
     @Query(
         "SELECT c.id, c.title, c.reasoning_effort, c.created_at, c.updated_at, c.model_id, c.is_pinned, c.project_id, " +
             "(c.roleplay_json != '') AS has_roleplay, " +
@@ -145,7 +158,7 @@ internal interface ConversationDao : ChunkedTextDao {
     @Query("SELECT * FROM conversation_messages WHERE conversation_id = :conversationId ORDER BY sort_index ASC LIMIT :limit OFFSET :offset")
     suspend fun messageRowsPage(conversationId: String, limit: Int, offset: Int): List<ConversationMessageEntity>
 
-    @Query("SELECT * FROM conversation_messages WHERE conversation_id = :conversationId AND type IN ('user', 'assistant') " +
+    @Query("SELECT * FROM conversation_messages WHERE conversation_id = :conversationId AND type IN ('user', 'job_notice', 'assistant') " +
         "ORDER BY sort_index ASC LIMIT :limit OFFSET :offset")
     suspend fun legacyMessageRowsPage(conversationId: String, limit: Int, offset: Int): List<ConversationMessageEntity>
 
@@ -263,6 +276,7 @@ internal interface ConversationDao : ChunkedTextDao {
     suspend fun restoreCheckpoint(row: ConversationContextCheckpointEntity) = row.copy(
         historyJson = restoreText("conversation_context_checkpoints", row.conversationId, "history", row.historyJson),
         journalJson = restoreText("conversation_context_checkpoints", row.conversationId, "journal", row.journalJson),
+        runtimeStateJson = restoreText("conversation_context_checkpoints", row.conversationId, "runtime", row.runtimeStateJson),
     )
 
     @Query("SELECT * FROM conversation_state WHERE id = :id")
@@ -309,12 +323,13 @@ internal interface ConversationDao : ChunkedTextDao {
             insertContextCheckpointRow(row.copy(
                 historyJson = storeText("conversation_context_checkpoints", row.conversationId, "history", row.historyJson),
                 journalJson = storeText("conversation_context_checkpoints", row.conversationId, "journal", row.journalJson),
+                runtimeStateJson = storeText("conversation_context_checkpoints", row.conversationId, "runtime", row.runtimeStateJson),
             ))
         }
     }
 
     @Transaction
-    suspend fun updateContextCheckpoint(conversationId: String, historyJson: String?, journalJson: String?) {
+    suspend fun updateContextCheckpoint(conversationId: String, historyJson: String?, journalJson: String?, runtimeStateJson: String? = null) {
         val previous = contextCheckpointRow(conversationId)
             ?: ConversationContextCheckpointEntity(conversationId, "[]")
         insertContextCheckpointRow(previous.copy(
@@ -322,11 +337,23 @@ internal interface ConversationDao : ChunkedTextDao {
                 ?: previous.historyJson,
             journalJson = journalJson?.let { storeText("conversation_context_checkpoints", conversationId, "journal", it) }
                 ?: previous.journalJson,
+            runtimeStateJson = runtimeStateJson?.let { storeText("conversation_context_checkpoints", conversationId, "runtime", it) }
+                ?: previous.runtimeStateJson,
         ))
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertState(state: ConversationStateEntity)
+
+    @Transaction
+    suspend fun updateRuntimeState(conversationId: String, state: String) {
+        // Do not resurrect a deleted conversation from a late child/cancellation callback.
+        if (conversationMetadataRow(conversationId) == null) return
+        val previous = contextCheckpointRow(conversationId)
+            ?: ConversationContextCheckpointEntity(conversationId, "[]")
+        insertContextCheckpointRow(previous.copy(runtimeStateJson =
+            storeText("conversation_context_checkpoints", conversationId, "runtime", state)))
+    }
 
     @Query("DELETE FROM conversations")
     suspend fun deleteConversations()

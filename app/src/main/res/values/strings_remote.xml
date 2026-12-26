@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_title">Remote devices</string>
+    <string name="remote_summary">Manage Android devices on your EasyTier network</string>
+    <string name="remote_setup">Add a device, copy its public key to the root key manager in PatchedMagiskSSH, then enable it here. Eta can send screen contents and command results to your selected model. Only enable devices you own or manage.</string>
+    <string name="remote_add">Add device</string>
+    <string name="remote_name">Device name</string>
+    <string name="remote_ip">EasyTier virtual IPv4 address</string>
+    <string name="remote_port">SSH port</string>
+    <string name="remote_pin">Ed25519 host fingerprint (SHA256:…)</string>
+    <string name="remote_pin_hint">Verify the full SSH host fingerprint on the controlled device. Remove and pair again if its host key changes.</string>
+    <string name="remote_control">Allow gestures and typing</string>
+    <string name="remote_shell">Allow Root commands</string>
+    <string name="remote_shell_hint">Requires terminal tools and approval on this phone for each command</string>
+    <string name="remote_copy_key">Copy SSH public key</string>
+    <string name="remote_refresh">Refresh status</string>
+    <string name="remote_disabled">Disabled</string>
+    <string name="remote_checking">Checking connection…</string>
+    <string name="remote_online">Online · %1$s · Android %2$s · %3$d ms</string>
+    <string name="remote_offline">Offline or unreachable. Check EasyTier and SSH</string>
+    <string name="remote_auth_error">SSH authentication failed. Check the root authorized key</string>
+    <string name="remote_pin_error">Host key mismatch. Connection blocked</string>
+    <string name="remote_same_device">This address belongs to this phone</string>
+    <string name="remote_not_root">The SSH session does not have Root access</string>
+    <string name="remote_missing_key">Copy and authorize the public key first</string>
+    <string name="remote_key_error">Unable to access Android Keystore</string>
+    <string name="remote_save_error">Cannot read or save devices. Check storage, names, addresses and fingerprints for conflicts</string>
+    <string name="remote_remove">Remove %1$s and delete its local key? Also revoke eta-%2$s on that device in PatchedMagiskSSH.</string>
+    <string name="remote_approval">Review remote Root command</string>
+    <string name="remote_authorize">Verify and run once</string>
+    <string name="tool_remote_devices">List remote devices</string>
+    <string name="tool_remote_devices_description">Show paired devices and check their SSH connections</string>
+    <string name="tool_remote_observe_screen">View remote screen</string>
+    <string name="tool_remote_observe_screen_description">Read UI elements and screenshots on the selected device</string>
+    <string name="tool_remote_input">Remote input</string>
+    <string name="tool_remote_input_description">Send gestures, keys or text after observing the remote screen</string>
+    <string name="tool_remote_terminal">Remote Root command</string>
+    <string name="tool_remote_terminal_description">Run an approved command on a paired Android device</string>
+</resources>

@@ -659,6 +659,24 @@ class AgentComposerDirectivesTest {
         assertTrue(catalogExpanded.contains("mcp_search_tools"))
         assertTrue(catalogExpanded.contains("mcp_call_tool"))
 
+        val deferred = AgentComposerPromptExpander.expand(
+            basePrompt = "执行检索",
+            directives = AgentComposerDirectives(
+                contextReferences = listOf(
+                    AgentContextReference.McpHint(serverId = bigServer.id, serverName = bigServer.name, toolName = "cat_tool_5"),
+                ),
+            ),
+            resolveSkill = { error("不应解析 Skill") },
+            readMindVault = { null },
+            resolveMcpHint = { hint ->
+                AgentRuntimeRunExecutor.resolveMcpHintAgainstEnabledServers(hint, listOf(bigServer), bigSnapshot, deferred = true)
+            },
+        )
+        assertTrue(deferred.contains(bigSnapshot.deferredGroups().single().id))
+        assertTrue(deferred.contains("tools_use_group"))
+        assertTrue(deferred.contains("tool_call"))
+        assertFalse(deferred.contains("mcp_call_tool"))
+
         // 3. 伪造 ID、已禁用服务器、未启用工具一律拒绝放行（零注入，原样返回 basePrompt）。
         val blocked = AgentComposerPromptExpander.expand(
             basePrompt = "普通提问",

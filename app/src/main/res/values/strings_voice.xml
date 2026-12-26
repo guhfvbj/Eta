@@ -281,4 +281,5 @@
     <string name="speech_account_voice_cat_designed">Designed</string>
     <string name="speech_account_voice_cat_system">System</string>
     <string name="speech_account_voice_cat_other">Other</string>
+  <string name="speech_api_key" translatable="false">API Key</string>
 </resources>

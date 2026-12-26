@@ -128,6 +128,8 @@ import io.github.mangi.eta.ui.screens.projects.ProjectEmptyChatState
 import io.github.mangi.eta.ui.screens.settings.AssistantOverlaySettingsScreen
 import io.github.mangi.eta.ui.screens.settings.ConversationTitleSettingsScreen
 import io.github.mangi.eta.ui.screens.skills.AgentSkillsScreen
+import io.github.mangi.eta.ui.screens.remote.RemoteDevicesScreen
+import io.github.mangi.eta.ui.screens.remote.RemoteApprovalDialog
 import io.github.mangi.eta.ui.screens.subagent.SubagentSettingsScreen
 import io.github.mangi.eta.ui.screens.terminal.LinuxEnvironmentScreen
 import io.github.mangi.eta.ui.screens.terminal.LinuxFilesScreen
@@ -137,6 +139,18 @@ import io.github.mangi.eta.ui.screens.terminal.TerminalEntryScreen
 import io.github.mangi.eta.ui.screens.terminal.WorkspaceScreen
 import io.github.mangi.eta.ui.screens.imagegen.ImageGenGalleryScreen
 import io.github.mangi.eta.ui.screens.imagegen.ImageGenSettingsScreen
+import io.github.mangi.eta.ui.screens.memory.OpenVikingSettingsScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptEditorScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptEffectiveItemScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptEffectiveScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptIntegrityScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptPresetsScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptSnapshotDetailScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptSnapshotsScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptStudioScreen
+import io.github.mangi.eta.ui.screens.prompts.PromptVersionsScreen
+import io.github.mangi.eta.ui.screens.tools.ToolRecipeEditScreen
+import io.github.mangi.eta.ui.screens.tools.ToolRecipesScreen
 import io.github.mangi.eta.ui.screens.tools.AgentToolsScreen
 import io.github.mangi.eta.ui.screens.tools.WebToolsSettingsScreen
 import io.github.mangi.eta.ui.screens.voice.SpeechOssScreen
@@ -703,6 +717,9 @@ fun AgentAppRoot(
                 },
             )
         }
+        secondaryEntry<AppRoute.RemoteDevices>(swipeDismiss, showTopBarBackButton) {
+            RemoteDevicesScreen(onBack = onPop)
+        }
         secondaryEntry<AppRoute.WebToolsSettings>(swipeDismiss, showTopBarBackButton) {
             WebToolsSettingsScreen(onBack = onPop)
         }
@@ -992,15 +1009,89 @@ fun AgentAppRoot(
                 onImport = agentState::importBackup,
             )
         }
+        secondaryEntry<AppRoute.PromptStudio>(swipeDismiss, showTopBarBackButton) {
+            PromptStudioScreen(
+                onBack = onPop,
+                onNavigate = onPush,
+            )
+        }
+
+        secondaryEntry<AppRoute.PromptEditor>(null, showTopBarBackButton) {
+            PromptEditorScreen(
+                onBack = onPop,
+            )
+        }
+
+        secondaryEntry<AppRoute.PromptVersions>(swipeDismiss, showTopBarBackButton) {
+            PromptVersionsScreen(onBack = onPop)
+        }
+
+        secondaryEntry<AppRoute.PromptPresets>(swipeDismiss, showTopBarBackButton) {
+            PromptPresetsScreen(
+                onBack = onPop,
+                onEditPreset = { name, builtin -> onPush(AppRoute.PromptPresetEditor(name, builtin)) },
+            )
+        }
+
+        secondaryEntry<AppRoute.PromptPresetEditor>(null, showTopBarBackButton) { route ->
+            PromptEditorScreen(
+                onBack = onPop,
+                presetMode = true,
+                presetName = route.name,
+                builtinPreset = route.builtin,
+            )
+        }
+
+        secondaryEntry<AppRoute.PromptSnapshots>(swipeDismiss, showTopBarBackButton) {
+            PromptSnapshotsScreen(
+                onBack = onPop,
+                onOpen = { fileName -> onPush(AppRoute.PromptSnapshotDetail(fileName)) },
+            )
+        }
+
+        secondaryEntry<AppRoute.PromptSnapshotDetail>(swipeDismiss, showTopBarBackButton) { route ->
+            PromptSnapshotDetailScreen(
+                fileName = route.fileName,
+                onBack = onPop,
+            )
+        }
+
+        secondaryEntry<AppRoute.PromptEffective>(swipeDismiss, showTopBarBackButton) {
+            PromptEffectiveScreen(
+                onBack = onPop,
+                onOpenSegment = { fileName, index -> onPush(AppRoute.PromptEffectiveItem(index, fileName)) },
+            )
+        }
+        secondaryEntry<AppRoute.PromptEffectiveItem>(swipeDismiss, showTopBarBackButton) { route ->
+            PromptEffectiveItemScreen(
+                segment = route.segment,
+                fileName = route.fileName,
+                onBack = onPop,
+            )
+        }
+        secondaryEntry<AppRoute.PromptIntegrity>(swipeDismiss, showTopBarBackButton) {
+            PromptIntegrityScreen(onBack = onPop)
+        }
+        secondaryEntry<AppRoute.OpenVikingSettings>(swipeDismiss, showTopBarBackButton) {
+            OpenVikingSettingsScreen(onBack = onPop)
+        }
+        secondaryEntry<AppRoute.ToolRecipes>(swipeDismiss, showTopBarBackButton) {
+            ToolRecipesScreen(onEdit = { onPush(AppRoute.ToolRecipeEdit(it)) }, onBack = onPop)
+        }
+        secondaryEntry<AppRoute.ToolRecipeEdit>(swipeDismiss, showTopBarBackButton) { route ->
+            ToolRecipeEditScreen(name = route.name, onBack = onPop)
+        }
         secondaryEntry<AppRoute.Memory>(swipeDismiss, showTopBarBackButton) {
             LaunchedEffect(Unit) {
                 memory.refreshMemory()
+                memory.observeOpenViking()
             }
             AgentMemoryScreen(
                 state = memory.memoryState,
                 onAction = { action ->
                     when (action) {
                         AgentMemoryAction.NavigateBack -> onPop()
+                        AgentMemoryAction.OpenOpenVikingSettings -> onPush(AppRoute.OpenVikingSettings)
                         is AgentMemoryAction.ToggleEnabled -> memory.setMemoryEnabled(action.enabled)
                         is AgentMemoryAction.DraftChanged -> memory.updateMemoryDraft(action.content)
                         AgentMemoryAction.Save -> memory.saveMemory()
@@ -1478,6 +1569,7 @@ fun AgentAppRoot(
         }
     }
 
+    RemoteApprovalDialog()
     val sceneBackdrop = currentGlassOverlayBackdrop()
     var retainedNotice by remember { mutableStateOf<String?>(null) }
     characterStore.notice?.let { retainedNotice = it }
@@ -1925,7 +2017,21 @@ internal fun AppRoute.isSettingsDetailRoute(): Boolean = when (this) {
     AppRoute.Settings,
     -> false
 
+    AppRoute.PromptStudio,
+    AppRoute.PromptEditor,
+    AppRoute.PromptVersions,
+    AppRoute.PromptPresets,
+    AppRoute.PromptSnapshots,
+    is AppRoute.PromptSnapshotDetail,
+    is AppRoute.PromptPresetEditor,
+    AppRoute.PromptIntegrity,
+    AppRoute.PromptEffective,
+    is AppRoute.PromptEffectiveItem,
+    AppRoute.OpenVikingSettings,
+    AppRoute.ToolRecipes,
+    is AppRoute.ToolRecipeEdit,
     AppRoute.Tools,
+    AppRoute.RemoteDevices,
     AppRoute.WebToolsSettings,
     AppRoute.ImageGenSettings,
     AppRoute.ImageGenGallery,

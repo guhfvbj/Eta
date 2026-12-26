@@ -162,6 +162,12 @@ android {
         unitTests.isIncludeAndroidResources = true
         // Robolectric 在高版本 JDK 下需要访问内部 API，参数只作用于测试 JVM。
         unitTests.all {
+            it.maxHeapSize = "1024m"
+            if (providers.gradleProperty("eta.excludePosixTests").orNull == "true") {
+                it.useJUnit {
+                    excludeCategories("io.github.mangi.eta.testing.PosixIntegrationTest")
+                }
+            }
             it.jvmArgs(
                 "--add-opens=java.base/java.lang=ALL-UNNAMED",
                 "--add-opens=java.base/java.util=ALL-UNNAMED",
@@ -190,6 +196,10 @@ androidComponents {
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
     implementation(libs.jsoup)
+    implementation(libs.cbssh) {
+        exclude(group = "com.google.crypto.tink", module = "tink")
+    }
+    runtimeOnly(libs.tink.android)
     implementation(libs.commons.compress)
     implementation(libs.xz)
     compileOnly(libs.libxposed.api)

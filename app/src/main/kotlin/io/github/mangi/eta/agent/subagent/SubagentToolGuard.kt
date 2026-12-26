@@ -3,8 +3,13 @@ package io.github.mangi.eta.agent.subagent
 import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentMindToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentToolGroupCatalog
+import io.github.mangi.eta.data.model.ToolRecipeConstants
 import io.github.mangi.eta.agent.model.catalog.AgentPhoneToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentTerminalToolCatalog
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
 import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog
 import io.github.mangi.eta.agent.tool.AgentConsolidatedTools
@@ -47,12 +52,17 @@ internal object SubagentToolGuard {
     private val ROOT_EXCLUSIVE_TOOLS: Set<String> = buildSet {
         add("memory_write")
         addAll(AgentMindToolCatalog.writeNames)
+        addAll(AgentOpenVikingToolCatalog.writes)
+        addAll(AgentRecipeToolCatalog.names)
+        // The progressive dispatcher must always resolve wrappers before reaching this guard.
+        add(AgentToolGroupCatalog.CALL)
         addAll(CharacterMemoryTools.NAMES.filter { it.endsWith("_write") })
         add("skills_install_from_github")
         add("terminal_daemon")
         addAll(ScheduledTaskToolCatalog.manageNames)
         addAll(ScheduledTaskToolCatalog.selfRunNames)
         addAll(ImageGenToolCatalog.names)
+        addAll(RemoteToolCatalog.names)
     }
 
     fun evaluate(
@@ -75,7 +85,7 @@ internal object SubagentToolGuard {
                 message = "当前已处于子智能体层级（depth=1/1），禁止嵌套派发 subagent；请直接使用基础工具完成当前子任务。",
             )
         }
-        if (normalized in ROOT_EXCLUSIVE_TOOLS) {
+        if (normalized in ROOT_EXCLUSIVE_TOOLS || normalized.startsWith(ToolRecipeConstants.TOOL_PREFIX)) {
             return ToolExecutionDecision.Reject(
                 code = "MAIN_AGENT_ONLY",
                 message = "工具 $normalized 属于主会话全局专权能力，子智能体不可调用；如需执行请在最终汇报中交由主 Agent 处理。",

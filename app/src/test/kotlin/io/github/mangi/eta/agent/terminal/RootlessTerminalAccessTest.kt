@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.terminal
 
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import io.github.mangi.eta.core.AgentLogger
 import java.io.File
 import java.nio.file.Files
@@ -14,6 +16,7 @@ import org.junit.rules.TemporaryFolder
 class RootlessTerminalAccessTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Category(PosixIntegrationTest::class)
     @Test fun ordinaryCommandUsesAppIdentityWithoutGrant() {
         val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
         try {
@@ -35,6 +38,7 @@ class RootlessTerminalAccessTest {
         } finally { controller.closeAll() }
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test fun ordinaryFileReadFollowsAccessibleLinksOutsideWorkspace() {
         val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
         val workspace = File(TerminalRuntime.userWorkspacePath).apply { mkdirs() }
@@ -69,23 +73,28 @@ class RootlessTerminalAccessTest {
     }
 
     @Test fun ordinaryReadsReportOffsetsForTheReturnedChunk() {
-        val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
-        val file = File(TerminalRuntime.userWorkspacePath, "test-read-${System.nanoTime()}")
+        val content = "a".repeat(70_000)
+        val file = temporary.newFile("read-window.txt").apply { writeText(content) }
+        val controller = RootShellTerminalController(
+            NoopLogger,
+            rootAvailable = { false },
+            executionContext = TerminalExecutionContext(TerminalEnvironment.DEBIAN, null, temporary.root.path),
+        )
         try {
-            file.parentFile!!.mkdirs()
-            file.writeText("a".repeat(20_000))
             val first = JSONObject(controller.fileTool("read_file", JSONObject()
                 .put("path", file.path).put("max_bytes", 200_000)))
             assertTrue(first.getBoolean("truncated"))
             assertEquals(first.getString("content").length, first.getInt("bytes_read"))
+            val nextOffset = first.getInt("next_offset_bytes")
+            assertEquals(first.getInt("bytes_read"), nextOffset)
             val second = JSONObject(controller.fileTool("read_file", JSONObject()
-                .put("path", file.path).put("offset_bytes", first.getInt("bytes_read"))
+                .put("path", file.path).put("offset_bytes", nextOffset)
                 .put("max_bytes", 200_000)))
             assertFalse(second.getBoolean("truncated"))
-            assertEquals(20_000, first.getString("content").length + second.getString("content").length)
+            assertEquals(nextOffset, second.getInt("offset_bytes"))
+            assertEquals(content, first.getString("content") + second.getString("content"))
         } finally {
             controller.closeAll()
-            file.delete()
         }
     }
 

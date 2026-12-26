@@ -848,6 +848,7 @@ internal object AgentComposerPromptExpander {
             val enabledToolNames: List<String> = emptyList(),
             val enabledModelToolNames: Map<String, String> = emptyMap(),
             val usesCatalogMode: Boolean = false,
+            val deferredGroupId: String? = null,
         ) : McpHintResolution
 
         data class Unavailable(
@@ -1095,7 +1096,12 @@ internal object AgentComposerPromptExpander {
             ?.let { sanitizeSingleLine(it, 128) }
             ?.takeIf { it.isNotEmpty() }
 
-        val guidance = if (cleanTargetTool != null) {
+        val deferredGroup = resolved.deferredGroupId
+        val guidance = if (deferredGroup != null) {
+            val target = cleanTargetTool?.let { "的工具 `$it`" }.orEmpty()
+            "用户显式指定优先使用已启用 MCP 服务器「$cleanServerName」$target。" +
+                "请用 tools_use_group 加载 `$deferredGroup`，再按返回的模型工具名和参数说明用 tool_call 调用。"
+        } else if (cleanTargetTool != null) {
             val modelTool = resolved.targetModelToolName
                 ?.let { sanitizeSingleLine(it, 128) }
                 ?.takeIf { it.isNotEmpty() }

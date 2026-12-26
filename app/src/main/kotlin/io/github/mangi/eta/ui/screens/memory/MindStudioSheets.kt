@@ -633,6 +633,7 @@ internal fun MindScopeSettingsSheet(
     memoryEnabled: Boolean,
     mindSettings: MindSettings,
     onSetMemoryEnabled: (Boolean) -> Unit,
+    openVikingActive: Boolean,
     onSetMindEnabled: (Boolean) -> Unit,
     onSetMultiSourceEnabled: (Boolean) -> Unit,
     onSetProactiveNotificationsEnabled: (Boolean) -> Unit,
@@ -674,7 +675,13 @@ internal fun MindScopeSettingsSheet(
                 )
                 SwitchPreference(
                     title = stringResource(R.string.mind_scope_memory_title),
-                    summary = stringResource(R.string.mind_scope_memory_summary),
+                    summary = stringResource(
+                        when {
+                            !memoryEnabled -> R.string.openviking_memory_master_summary
+                            openVikingActive -> R.string.openviking_memory_replacement_notice
+                            else -> R.string.mind_scope_memory_summary
+                        },
+                    ),
                     checked = memoryEnabled,
                     onCheckedChange = onSetMemoryEnabled,
                 )

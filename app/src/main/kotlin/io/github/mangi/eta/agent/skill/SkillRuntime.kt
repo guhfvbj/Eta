@@ -305,8 +305,11 @@ class SkillIndexService(
             }
         }
 
-    fun listInstalledSkills(): List<SkillIndexEntry> =
-        listSkillsForManagement().filter { it.installed && it.enabled && it.readable }
+    fun listInstalledSkills(readOnly: Boolean = false): List<SkillIndexEntry> {
+        val entries = if (readOnly) synchronized(indexLock) { buildManagementEntries() }
+            else listSkillsForManagement()
+        return entries.filter { it.installed && it.enabled && it.readable }
+    }
 
     fun findInstalledSkill(identifier: String): SkillIndexEntry? {
         val normalized = SkillParser.normalizeSkillLookup(identifier)

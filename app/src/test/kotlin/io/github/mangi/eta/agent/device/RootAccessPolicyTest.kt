@@ -1,10 +1,12 @@
 package io.github.mangi.eta.agent.device
 
 import io.github.mangi.eta.core.AgentLogger
+import io.github.mangi.eta.testing.PosixIntegrationTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.experimental.categories.Category
 
 class RootAccessPolicyTest {
     @Test fun suCommandRequestsMountMasterBeforeCommandFlag() {
@@ -68,6 +70,7 @@ class RootAccessPolicyTest {
         assertEquals(RootAccessStatus.GRANTED to true, classifyRootProbeOutcome(wasGranted = false, granted))
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test fun executorSeparatesPostGrantFailureFromSuDenial() {
         var deniedCount = 0
         BoundedRootCommandExecutor(

@@ -6,6 +6,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -32,8 +33,14 @@ import androidx.room.migration.Migration
         MindIngestWatermarkEntity::class,
         MindSuppressionTombstoneEntity::class,
         MindProactiveDispatchEntity::class,
+        OpenVikingSessionEntity::class,
+        OpenVikingOutboxEntity::class,
+        OpenVikingOperationEntity::class,
+        OpenVikingInjectionEntity::class,
+        OpenVikingCacheEntity::class,
+        OpenVikingSyncStateEntity::class,
     ],
-    version = 38,
+    version = 39,
     exportSchema = false,
 )
 internal abstract class EtaDatabase : RoomDatabase() {
@@ -45,6 +52,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
     abstract fun characterDao(): CharacterDao
     abstract fun scheduledTaskDao(): ScheduledTaskDao
     abstract fun projectDao(): ProjectDao
+    abstract fun openVikingDao(): OpenVikingDao
     abstract fun subagentSessionDao(): SubagentSessionDao
     abstract fun mindDao(): MindDao
 
@@ -54,10 +62,15 @@ internal abstract class EtaDatabase : RoomDatabase() {
 
         fun get(context: Context): EtaDatabase =
             instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
+                instance ?: openDatabase(context, "eta.db").also { instance = it }
+            }
+
+        // Unknown or newer schemas must remain intact for recovery with a compatible build.
+        internal fun openDatabase(context: Context, name: String): EtaDatabase =
+                Room.databaseBuilder(
                     context.applicationContext,
                     EtaDatabase::class.java,
-                    "eta.db",
+                    name,
                 )
                     .addMigrations(
                         MIGRATION_6_7,
@@ -92,23 +105,21 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_35_36,
                         MIGRATION_36_37,
                         MIGRATION_37_38,
+                        MIGRATION_38_39,
                     )
                     .addCallback(object : Callback() {
-                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        override fun onCreate(db: SupportSQLiteDatabase) {
                             createTextChunkCleanup(db)
                             createSubagentCleanup(db)
                             createMindCleanup(db)
                         }
-                        override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
                             createTextChunkCleanup(db)
                             createSubagentCleanup(db)
                             createMindCleanup(db)
                         }
                     })
-                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
-                    .also { instance = it }
-            }
 
         @VisibleForTesting
         internal fun closeForTests() {
@@ -246,26 +257,11 @@ internal abstract class EtaDatabase : RoomDatabase() {
         }
 
         internal val MIGRATION_30_31 = Migration(30, 31) { database ->
-            database.execSQL(
-                "ALTER TABLE conversation_messages ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'"
-            )
+            ForkSchemaMigration.ensureSources(database)
         }
 
         internal val MIGRATION_31_32 = Migration(31, 32) { database ->
-            database.execSQL(
-                "CREATE TABLE IF NOT EXISTS projects (" +
-                    "id TEXT NOT NULL PRIMARY KEY, " +
-                    "name TEXT NOT NULL, " +
-                    "instructions TEXT NOT NULL, " +
-                    "working_dir_kind TEXT NOT NULL DEFAULT 'none', " +
-                    "working_dir_path TEXT, " +
-                    "created_at INTEGER NOT NULL, " +
-                    "updated_at INTEGER NOT NULL)"
-            )
-            database.execSQL("ALTER TABLE conversations ADD COLUMN project_id TEXT")
-            database.execSQL(
-                "CREATE INDEX IF NOT EXISTS index_conversations_project_id ON conversations (project_id)"
-            )
+            ForkSchemaMigration.ensureProjects(database)
         }
 
         internal val MIGRATION_32_33 = Migration(32, 33) { database ->
@@ -325,10 +321,31 @@ internal abstract class EtaDatabase : RoomDatabase() {
         }
 
         internal val MIGRATION_36_37 = Migration(36, 37) { database ->
-            database.execSQL("ALTER TABLE provider_models ADD COLUMN max_output_tokens_override INTEGER")
+            ForkSchemaMigration.ensureOutputOverride(database)
         }
 
+        // Both release lines used 37 and 38 for incompatible schemas. Room only
+        // sees user_version, so either entry point must reconcile the actual layout.
         internal val MIGRATION_37_38 = Migration(37, 38) { database ->
+            reconcileMemorySchema(database)
+        }
+
+        internal val MIGRATION_38_39 = Migration(38, 39) { database ->
+            reconcileMemorySchema(database)
+        }
+
+        private fun reconcileMemorySchema(database: SupportSQLiteDatabase) {
+            // Legacy cleanup deletes rows, then swaps only tables with obsolete columns.
+            createTextChunkCleanup(database)
+            createSubagentCleanup(database)
+            createMindCleanup(database)
+            ForkSchemaMigration.reconcile(database)
+            createTextChunkCleanup(database)
+            createSubagentCleanup(database)
+            createMindSchema(database)
+        }
+
+        internal fun createMindSchema(database: SupportSQLiteDatabase) {
             database.execSQL(
                 "CREATE TABLE IF NOT EXISTS mind_ingest_watermarks (" +
                     "source_key TEXT NOT NULL, " +
@@ -403,7 +420,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
             createMindCleanup(database)
         }
 
-        private fun createMindCleanup(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+        private fun createMindCleanup(database: SupportSQLiteDatabase) {
             if (!hasTable(database, "mind_ingest_watermarks")) return
             database.execSQL(
                 "CREATE TRIGGER IF NOT EXISTS conversations_mind_watermark_cleanup AFTER DELETE ON conversations " +
@@ -412,7 +429,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
             )
         }
 
-        private fun createSubagentCleanup(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+        private fun createSubagentCleanup(database: SupportSQLiteDatabase) {
             if (!hasTable(database, "subagent_sessions")) return
             database.execSQL(
                 "CREATE TRIGGER IF NOT EXISTS conversations_subagent_cleanup AFTER DELETE ON conversations " +
@@ -420,13 +437,13 @@ internal abstract class EtaDatabase : RoomDatabase() {
             )
         }
 
-        private fun hasTable(database: androidx.sqlite.db.SupportSQLiteDatabase, name: String): Boolean =
+        private fun hasTable(database: SupportSQLiteDatabase, name: String): Boolean =
             database.query(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
                 arrayOf(name),
             ).use { it.moveToFirst() }
 
-        private fun createTextChunkCleanup(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+        private fun createTextChunkCleanup(database: SupportSQLiteDatabase) {
             mapOf("runtime_results" to "run_id", "runtime_archive_runs" to "archive_run_id",
                 "runtime_inflight_runs" to "run_id", "conversation_context_checkpoints" to "conversation_id",
                 "conversation_messages" to "id", "conversations" to "id",

@@ -21,6 +21,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,6 +36,16 @@ import io.github.mangi.eta.agent.runtime.archive.replayProjection
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34, 36])
 class AgentRuntimeWireTest {
+    @Test fun supplementEventWireDefaultsToUserAndPreservesBackgroundSource() {
+        val old = AgentRuntimeWire.eventToBundle(AgentEvent.UserSupplementReceived(1, "旧补充"))
+        old.remove("source")
+        assertEquals(AgentRuntimeWire.SUPPLEMENT_SOURCE_USER,
+            (AgentRuntimeWire.eventFromBundle(old) as AgentEvent.UserSupplementReceived).source)
+        val job = AgentEvent.UserSupplementReceived(2, "命令完成", AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB)
+        assertEquals(job, AgentRuntimeWire.eventFromBundle(AgentRuntimeWire.eventToBundle(job)))
+        assertEquals(job, AgentEventJsonCodec.decode(AgentEventJsonCodec.encode(job)))
+    }
+
     @Test
     fun legacySearchSuggestionsEventsAreIgnoredAndBlockSourcesRoundTrip() {
         assertNull(AgentEventJsonCodec.decode("""{"type":"search_suggestions","round":2,"index":4,"html":"忽略"}"""))
@@ -135,6 +147,7 @@ class AgentRuntimeWireTest {
         }
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun screenshotsKeepExactBytesAndFormatAcrossDescriptorAndInlineTransport() {
         val bitmap = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888).apply {
@@ -177,7 +190,8 @@ class AgentRuntimeWireTest {
                 assertEquals(mime, restored.mimeType)
                 assertTrue(restored.preserveOriginal)
                 assertArrayEquals(original, Base64.decode(restored.reference.substringAfter("base64,"), Base64.DEFAULT))
-                inline.getParcelableArrayList("images", android.os.Bundle::class.java)!!.single().remove("preserve_original")
+                val imageBundle = inline.getParcelableArrayList("images", android.os.Bundle::class.java)!!.single()
+                imageBundle.remove("preserve_original")
                 assertFalse(AgentRuntimeWire.runRequestFromBundle(inline).images.single().preserveOriginal)
             }
         } finally { bitmap.recycle() }
@@ -332,6 +346,7 @@ class AgentRuntimeWireTest {
         }
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun largeImageBodyUsesFileDescriptorAndStaysOutOfBinderBundle() {
         val random = kotlin.random.Random(7)
@@ -401,6 +416,7 @@ class AgentRuntimeWireTest {
         }
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun localImageReferenceIsNotBase64EncodedUntilRuntimeIngestsIt() {
         val context = RuntimeEnvironment.getApplication()
@@ -455,6 +471,7 @@ class AgentRuntimeWireTest {
         }
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun stagedAttachmentUsesZeroCopyDescriptorAndRespectsAnthropicBudget() {
         val context = RuntimeEnvironment.getApplication()

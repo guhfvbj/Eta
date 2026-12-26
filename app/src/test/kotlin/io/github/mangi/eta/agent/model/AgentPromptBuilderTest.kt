@@ -4,7 +4,11 @@ import io.github.mangi.eta.agent.device.AgentDeviceProfile
 import io.github.mangi.eta.agent.device.RootAccessState
 import io.github.mangi.eta.agent.device.RootAccessStatus
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
+import io.github.mangi.eta.agent.memory.AgentMemoryContextBuilder
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
+import io.github.mangi.eta.agent.memory.openviking.OpenVikingOpening
+import io.github.mangi.eta.agent.prompt.PromptCustomization
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
 import io.github.mangi.eta.agent.skill.SkillContext
 import io.github.mangi.eta.agent.skill.SkillIndexEntry
 import io.github.mangi.eta.agent.terminal.TerminalEnvironment
@@ -16,6 +20,68 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentPromptBuilderTest {
+    @Test
+    fun phoneContextStaysStableAcrossToolProjectionForEachMemoryMode() {
+        fun phone(memory: AgentMemoryContext, remote: Boolean, tools: Set<String>?): String {
+            val core = AgentPromptBuilder.buildSystemMessages(
+                config = modelConfig("", terminalTools = false, browserTools = false),
+                skillContext = SkillContext.EMPTY,
+                memoryContext = memory,
+                rootAvailable = false,
+                openVikingEnabled = remote,
+                visibleToolNames = tools,
+            ).single { it.segment == SystemPromptSegment.CORE }.content
+            assertTrue(core.contains("<phone_context>"))
+            return core.substringAfter("<phone_context>").substringBefore("</phone_context>")
+        }
+
+        val disabled = AgentMemoryContext.DISABLED
+        val local = AgentMemoryContextBuilder.empty(null)
+        val phoneTools = setOf("personal_search")
+        assertEquals(phone(disabled, false, null), phone(disabled, false, phoneTools))
+        assertEquals(phone(local, false, null), phone(local, false, phoneTools + "memory_get" + "mind_read"))
+        val remote = phone(disabled, true, null)
+        assertEquals(remote, phone(disabled, true, phoneTools + "mind_read" + "ov_read"))
+        assertTrue(remote.contains("mind_read"))
+        assertFalse(remote.contains("memory_get"))
+    }
+
+    @Test
+    fun mindInstructionsAreEditableWithOpenVikingWithoutInjectingLocalMemory() {
+        fun prompt(edit: PromptCustomization) = AgentPromptBuilder.buildSystemMessages(
+            config = modelConfig("", terminalTools = false, browserTools = false),
+            skillContext = SkillContext.EMPTY, memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false, openVikingEnabled = true, customization = edit,
+        )
+        val system = prompt(PromptCustomization())
+        assertTrue(system.none { it.segment == SystemPromptSegment.MEMORY })
+        val mind = system.single { it.segment == SystemPromptSegment.MIND }
+        for (name in listOf("mind_read", "mind_update", "mind_write_brief", "mind_forget")) {
+            assertTrue(name, mind.content.contains(name))
+        }
+        val edited = prompt(PromptCustomization(true, mapOf("mind" to "custom follow-up rules")))
+        assertEquals("custom follow-up rules", edited.single { it.segment == SystemPromptSegment.MIND }.content)
+        assertTrue(edited.any { it.segment == SystemPromptSegment.OPENVIKING })
+    }
+
+    @Test
+    fun fullPromptStillIncludesRunGuidanceAndCurrentOpenVikingPersona() {
+        val system = AgentPromptBuilder.buildSystemMessages(
+            config = modelConfig("provider default", terminalTools = true, browserTools = false),
+            skillContext = SkillContext.EMPTY, memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false, extraSystemContext = "scheduled run guidance",
+            openVikingEnabled = true, openVikingToolNames = setOf("ov_read"),
+            openVikingPrompt = OpenVikingOpening.SystemPrompt(identity = "mounted identity"),
+            customization = PromptCustomization(true, mapOf("full" to "my complete local prompt")),
+        )
+        val messages = system.map { it.content }
+        assertEquals("my complete local prompt", messages.first())
+        assertEquals("scheduled run guidance", messages[1])
+        assertTrue(messages.any { it.contains("mounted identity") })
+        assertTrue(messages.any { it.contains("ov_read") })
+        assertFalse(messages.any { it.contains("provider default") })
+    }
+
     @Test
     fun rootPromptOnlyDependsOnGrantSoTransientProbeStatesKeepThePrefixStable() {
         fun prompt(state: RootAccessState) = AgentPromptBuilder.buildSystemMessages(

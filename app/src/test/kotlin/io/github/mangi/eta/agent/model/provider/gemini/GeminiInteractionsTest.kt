@@ -465,14 +465,27 @@ class GeminiInteractionsTest {
         assertTrue(request.getJSONArray("tools").getJSONObject(0).getJSONObject("parameters").has("oneOf"))
         assertEquals("google_search", request.getJSONArray("tools").getJSONObject(1).getString("type"))
 
+        val summary = ProviderRequest(
+            config = cfg.copy(extraBodyJson = ""),
+            messages = listOf(AgentMessage.userText("摘要")),
+            tools = tools,
+            purpose = ProviderRequestPurpose.COMPACTION,
+            outputLimit = 20_000,
+        )
         val compactionRequest = GeminiInteractionsRequest.build(
-            cfg,
-            listOf(AgentMessage.userText("摘要")),
-            tools,
-            ProviderRequestPurpose.COMPACTION,
+            summary.effectiveConfig, summary.messages, summary.effectiveTools, summary.purpose,
         )
         assertEquals("none", compactionRequest.getJSONObject("generation_config").getString("tool_choice"))
+        assertEquals(16_384, compactionRequest.getJSONObject("generation_config").getInt("max_output_tokens"))
         assertEquals(2, compactionRequest.getJSONArray("tools").length())
+
+        val smaller = summary.copy(config = cfg.copy(maxOutputTokens = 2_048))
+        assertEquals(2_048, smaller.effectiveConfig.knownMaxOutputTokens)
+        val custom = GeminiInteractionsRequest.build(
+            smaller.effectiveConfig, smaller.messages, smaller.effectiveTools, smaller.purpose,
+        ).getJSONObject("generation_config")
+        smaller.capOutputTokens(custom, "max_output_tokens", "maxOutputTokens")
+        assertEquals(120, custom.getInt("max_output_tokens"))
     }
 
     @Test

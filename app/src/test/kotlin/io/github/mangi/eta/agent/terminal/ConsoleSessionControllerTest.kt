@@ -4,6 +4,8 @@ import io.github.mangi.eta.core.AgentLogger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import org.junit.Test
 
 class ConsoleSessionControllerTest {
@@ -82,6 +84,7 @@ class ConsoleSessionControllerTest {
         assertTrue(result is ConsoleSessionController.OpenResult.Failed)
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun bootstrapCommandLoadsProfilesThenBashrcAndPassesPosixSyntaxCheck() {
         val controller = ConsoleSessionController(logger = NoopLogger)

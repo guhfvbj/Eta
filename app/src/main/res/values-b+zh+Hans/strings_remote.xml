@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_title">多设备管理</string>
+    <string name="remote_summary">通过 EasyTier 连接和管理安卓设备</string>
+    <string name="remote_setup">添加设备后，复制公钥到受控端 PatchedMagiskSSH 的 root 密钥管理页，再在此启用。屏幕内容和命令结果会发送给当前模型。请只启用你有权管理的设备</string>
+    <string name="remote_add">添加设备</string>
+    <string name="remote_name">设备名称</string>
+    <string name="remote_ip">EasyTier 虚拟 IPv4 地址</string>
+    <string name="remote_port">SSH 端口</string>
+    <string name="remote_pin">Ed25519 主机指纹（SHA256:…）</string>
+    <string name="remote_pin_hint">请在受控端核对完整的 SSH 主机指纹。更换主机密钥后需移除设备并重新配对</string>
+    <string name="remote_control">允许手势与文字输入</string>
+    <string name="remote_shell">允许 Root 命令</string>
+    <string name="remote_shell_hint">需要开启终端工具，且每条命令都要在本机确认</string>
+    <string name="remote_copy_key">复制 SSH 公钥</string>
+    <string name="remote_refresh">刷新状态</string>
+    <string name="remote_disabled">已停用</string>
+    <string name="remote_checking">正在检查连接…</string>
+    <string name="remote_online">在线 · %1$s · Android %2$s · %3$d 毫秒</string>
+    <string name="remote_offline">离线或无法连接，请检查 EasyTier 和 SSH</string>
+    <string name="remote_auth_error">SSH 认证失败，请检查受控端 root 公钥授权</string>
+    <string name="remote_pin_error">主机指纹不符，已阻止连接</string>
+    <string name="remote_same_device">此地址属于本机</string>
+    <string name="remote_not_root">SSH 会话没有 Root 权限</string>
+    <string name="remote_missing_key">请先复制并授权公钥</string>
+    <string name="remote_key_error">无法访问 Android 密钥库</string>
+    <string name="remote_save_error">无法读取或保存配置，请检查存储状态及名称、地址和指纹是否重复</string>
+    <string name="remote_remove">移除%1$s并删除本机对应的密钥？请同时在受控端 PatchedMagiskSSH 中撤销 eta-%2$s</string>
+    <string name="remote_approval">确认远端 Root 命令</string>
+    <string name="remote_authorize">验证并执行一次</string>
+    <string name="tool_remote_devices">列出远程设备</string>
+    <string name="tool_remote_devices_description">列出已启用的设备并检查 SSH 连接</string>
+    <string name="tool_remote_observe_screen">观察远程屏幕</string>
+    <string name="tool_remote_observe_screen_description">读取指定设备的界面节点和截图</string>
+    <string name="tool_remote_input">远程手势与输入</string>
+    <string name="tool_remote_input_description">在观察远程屏幕后发送手势、按键或输入文字</string>
+    <string name="tool_remote_terminal">远程 Root 命令</string>
+    <string name="tool_remote_terminal_description">在已配对的安卓设备上执行经确认的命令</string>
+</resources>

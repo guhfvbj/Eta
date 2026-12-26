@@ -12,8 +12,12 @@ import io.github.mangi.eta.data.repository.AgentMemoryRepository
 import io.github.mangi.eta.data.repository.AgentMemoryWriteResult
 import java.io.File
 import java.io.IOException
+import java.nio.file.AccessDeniedException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
@@ -1061,18 +1065,40 @@ internal object MindVaultRepository {
         val parent = target.parentFile
             ?: throw MindVaultException("MIND_WRITE_FAILED", "缺少父目录")
         ensureSafeDirectory(parent)
-        val atomic = AtomicFile(target)
-        val stream = try {
-            atomic.startWrite()
+        val destination = target.toPath()
+        val pending = try {
+            // 保留 AtomicFile 的旧备份恢复语义，避免下次 openRead 用旧内容覆盖新提交。
+            val backup = destination.resolveSibling("${target.name}.bak")
+            if (Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS)) {
+                replaceMindFile(backup, destination)
+            }
+            Files.createTempFile(parent.toPath(), ".${target.name}.", ".tmp")
         } catch (failure: IOException) {
             throw MindVaultException("MIND_WRITE_FAILED", "无法开始写入心智文件", failure)
         }
         try {
-            stream.write(bytes)
-            atomic.finishWrite(stream)
-        } catch (failure: Throwable) {
-            atomic.failWrite(stream)
+            pending.toFile().outputStream().use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            // AtomicFile.finishWrite 可能仅记录重命名失败。CAS 必须在替换成功后才能发布新 revision。
+            replaceMindFile(pending, destination)
+        } catch (failure: IOException) {
             throw MindVaultException("MIND_WRITE_FAILED", "无法保存心智文件", failure)
+        } finally {
+            runCatching { Files.deleteIfExists(pending) }
+        }
+    }
+
+    private fun replaceMindFile(source: Path, destination: Path) {
+        try {
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (failure: IOException) {
+            // 部分文件系统在 ATOMIC_MOVE 下忽略 REPLACE_EXISTING，拒绝替换已存在的普通文件。
+            val replacementRejected = (failure is FileAlreadyExistsException || failure is AccessDeniedException) &&
+                Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)
+            if (failure !is AtomicMoveNotSupportedException && !replacementRejected) throw failure
+            Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING)
         }
     }
 

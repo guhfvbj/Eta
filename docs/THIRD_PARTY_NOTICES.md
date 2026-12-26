@@ -191,3 +191,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## 远程设备
+
+Eta 通过 [ConnectBot SSH Library](https://github.com/connectbot/cbssh) 连接已配对的 OpenSSH 设备。该库由 Kenny Root 和贡献者维护，采用 [Apache License 2.0](../app/src/main/assets/licenses/nimbus-jose-jwt-Apache-2.0.txt)。EasyTier 和 PatchedMagiskSSH 由用户独立安装。

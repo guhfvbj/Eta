@@ -16,6 +16,8 @@ import org.junit.Assert.fail
 import org.junit.Assume.assumeNoException
 import org.junit.Before
 import org.junit.Rule
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
@@ -341,6 +343,7 @@ class SkillPackageInstallerTest {
         assertEquals(BUILTIN_SKILL_SOURCE, builtinConflict.conflicts.single().existingSource)
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun replacementRejectsInstalledTreeContainingNestedSymlink() {
         val fixture = fixture("replacement-nested-link")
@@ -382,6 +385,7 @@ class SkillPackageInstallerTest {
         assertEquals("outside", marker.readText())
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun symlinkedWorkRootFailsBeforeOpeningArchiveOrCreatingExternalFiles() {
         val parent = temporaryFolder.newFolder("symlinked-work-root-parent")

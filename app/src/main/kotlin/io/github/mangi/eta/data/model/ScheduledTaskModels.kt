@@ -112,6 +112,7 @@ data class ScheduledTaskCapabilities(
     val terminalTools: Boolean = true,
     val mcpTools: Boolean = true,
     val guiTools: Boolean = false,
+    val recipeTools: Boolean = true,
 )
 
 /** 定时任务单次执行终态或进行中状态。 */

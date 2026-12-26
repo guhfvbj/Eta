@@ -1,5 +1,7 @@
 package io.github.mangi.eta.ui.components
 
+import io.github.mangi.eta.data.model.ToolRecipeConstants
+import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Alarm
 import top.yukonga.miuix.kmp.icon.symbol.Annotation
@@ -52,6 +54,10 @@ import top.yukonga.miuix.kmp.icon.symbol.Wlan
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 
 internal fun iconForTool(toolId: String): VariableSymbol = when (toolId) {
+    "tools_use_group" -> MiuixIcons.Symbol.Layers
+    "tools_search" -> MiuixIcons.Symbol.Search
+    "tool_call", "eta_author_tool", "eta_list_recipes", "eta_delete_recipe" -> MiuixIcons.Symbol.Widget
+    in AgentOpenVikingToolCatalog.names -> MiuixIcons.Symbol.MemoryFunction
     "observe", "observe_screen" -> MiuixIcons.Symbol.Scan
     "click", "tap", "tap_element" -> MiuixIcons.Symbol.HapticIntensity
     "tap_area" -> MiuixIcons.Symbol.Location
@@ -68,6 +74,7 @@ internal fun iconForTool(toolId: String): VariableSymbol = when (toolId) {
     "get_current_context" -> MiuixIcons.Symbol.MyDevice
     "open_app", "launch_app" -> MiuixIcons.Symbol.GridView
     "open_uri" -> MiuixIcons.Symbol.Forward
+    "remote_devices", "remote_observe_screen", "remote_input", "remote_terminal" -> MiuixIcons.Symbol.MoreConnections
     "app_functions" -> MiuixIcons.Symbol.Widget
     "browser_use", "网页浏览", "網頁瀏覽", "Web browsing", "Browse web" -> MiuixIcons.Symbol.GlobalVpn
     "web_search", "web_search_call", "网页搜索", "網頁搜尋", "Web search" -> MiuixIcons.Symbol.Search
@@ -140,7 +147,9 @@ internal fun iconForTool(toolId: String): VariableSymbol = when (toolId) {
             "note" in toolId -> MiuixIcons.Symbol.Notes
             else -> MiuixIcons.Symbol.MyDevice
         }
-        toolId.startsWith("mcp_") -> MiuixIcons.Symbol.MoreConnections
+        toolId.startsWith(ToolRecipeConstants.TOOL_PREFIX) -> MiuixIcons.Symbol.Widget
+        toolId.startsWith(ToolRecipeConstants.GROUP_PREFIX) -> MiuixIcons.Symbol.Layers
+        toolId.startsWith("mcp_") || toolId.startsWith("mcp:") -> MiuixIcons.Symbol.MoreConnections
         else -> MiuixIcons.Symbol.Maintenance
     }
 }

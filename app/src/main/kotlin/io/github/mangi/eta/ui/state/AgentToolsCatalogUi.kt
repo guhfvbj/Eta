@@ -10,6 +10,15 @@ internal fun buildToolsState(context: Context): AgentToolsUiState =
     AgentToolsUiState(
         groups = listOf(
             ToolGroupUi(
+                id = "recipes",
+                title = context.getString(R.string.settings_tool_recipes),
+                tools = listOf(
+                    ToolItemUi("eta_author_tool", context.getString(R.string.recipe_author_tool), context.getString(R.string.recipe_author_tool_summary)),
+                    ToolItemUi("eta_delete_recipe", context.getString(R.string.recipe_delete_tool), context.getString(R.string.recipe_delete_tool_summary)),
+                    ToolItemUi("eta_list_recipes", context.getString(R.string.recipe_list_tool), context.getString(R.string.recipe_list_tool_summary)),
+                ),
+            ),
+            ToolGroupUi(
                 id = "screen",
                 title = context.getString(R.string.state_screens_and_controls_3f095b),
                 tools = listOf(
@@ -31,6 +40,16 @@ internal fun buildToolsState(context: Context): AgentToolsUiState =
                     ToolItemUi("wait_for_text", context.getString(R.string.tool_ui_wait_for_text_9e9a54), context.getString(R.string.tool_ui_wait_for_the_specified_text_to_appear_on_the_scr_43f9b0)),
                     ToolItemUi("set_clipboard", context.getString(R.string.tool_set_clipboard), context.getString(R.string.ui_misc_tool_set_clipboard_desc)),
                     ToolItemUi("get_clipboard", context.getString(R.string.tool_get_clipboard), context.getString(R.string.ui_misc_tool_get_clipboard_desc)),
+                ),
+            ),
+            ToolGroupUi(
+                id = "remote",
+                title = context.getString(R.string.remote_title),
+                tools = listOf(
+                    ToolItemUi("remote_devices", context.getString(R.string.tool_remote_devices), context.getString(R.string.tool_remote_devices_description)),
+                    ToolItemUi("remote_observe_screen", context.getString(R.string.tool_remote_observe_screen), context.getString(R.string.tool_remote_observe_screen_description)),
+                    ToolItemUi("remote_input", context.getString(R.string.tool_remote_input), context.getString(R.string.tool_remote_input_description)),
+                    ToolItemUi("remote_terminal", context.getString(R.string.tool_remote_terminal), context.getString(R.string.tool_remote_terminal_description)),
                 ),
             ),
             ToolGroupUi(
@@ -91,6 +110,14 @@ internal fun buildToolsState(context: Context): AgentToolsUiState =
                 tools = listOf(
                     ToolItemUi("memory_get", context.getString(R.string.tool_ui_read_memory_979135), context.getString(R.string.tool_ui_paged_to_read_or_retrieve_long_term_memory_in_me_88afc4)),
                     ToolItemUi("memory_write", context.getString(R.string.tool_ui_organize_memory_2b08eb), context.getString(R.string.tool_ui_partially_update_append_or_clear_long_term_memor_c1bab6)),
+                    ToolItemUi("ov_memory_recall", context.getString(R.string.tool_ov_memory_recall), context.getString(R.string.tool_ov_memory_recall_description)),
+                    ToolItemUi("ov_memory_store", context.getString(R.string.tool_ov_memory_store), context.getString(R.string.tool_ov_memory_store_description)),
+                    ToolItemUi("ov_memory_forget", context.getString(R.string.tool_ov_memory_forget), context.getString(R.string.tool_ov_memory_forget_description)),
+                    ToolItemUi("ov_read", context.getString(R.string.tool_ov_read), context.getString(R.string.tool_ov_read_description)),
+                    ToolItemUi("ov_list", context.getString(R.string.tool_ov_list), context.getString(R.string.tool_ov_list_description)),
+                    ToolItemUi("ov_search", context.getString(R.string.tool_ov_search), context.getString(R.string.tool_ov_search_description)),
+                    ToolItemUi("ov_grep", context.getString(R.string.tool_ov_grep), context.getString(R.string.tool_ov_grep_description)),
+                    ToolItemUi("ov_glob", context.getString(R.string.tool_ov_glob), context.getString(R.string.tool_ov_glob_description)),
                     ToolItemUi("character_memory_get", context.getString(R.string.ui_misc_tool_character_memory_get), context.getString(R.string.ui_misc_tool_character_memory_get_desc)),
                     ToolItemUi("character_memory_write", context.getString(R.string.ui_misc_tool_character_memory_write), context.getString(R.string.ui_misc_tool_character_memory_write_desc)),
                 ),

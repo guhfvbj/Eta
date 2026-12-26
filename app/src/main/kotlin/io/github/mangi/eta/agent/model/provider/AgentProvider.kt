@@ -45,7 +45,11 @@ internal data class ProviderRequest(
     val sessionId: String = java.util.UUID.randomUUID().toString(),
     val purpose: ProviderRequestPurpose = ProviderRequestPurpose.CHAT,
     val toolResultImages: Map<String, List<AgentModelClient.ModelImage>> = emptyMap(),
+    val outputLimit: Int? = null,
+    val omittedSystemSegments: Set<String>? = null,
 ) {
+    val snapshotCaptured = java.util.concurrent.atomic.AtomicBoolean(false)
+
     val effectiveConfig: AgentModelClient.ModelConfig get() {
         val connected = ProviderConnectionProfile.forAuthMode(config.authMode)?.let { profile ->
             config.copy(
@@ -56,9 +60,21 @@ internal data class ProviderRequest(
                 apiKey = "",
             )
         } ?: config
-        return if (!purpose.allowsTools && purpose != ProviderRequestPurpose.COMPACTION) {
+        val scoped = if (!purpose.allowsTools && purpose != ProviderRequestPurpose.COMPACTION) {
             connected.copy(hostedWebSearchEnabled = false, extraBodyJson = "", customBody = emptyList())
         } else connected
+        // Feed auxiliary budgets into the protocol builders before their context-window clamp.
+        val limit = outputLimit?.coerceIn(1, 16_384) ?: return scoped
+        return scoped.copy(maxOutputTokens = minOf(limit, scoped.knownMaxOutputTokens ?: limit))
+    }
+
+    /** Custom bodies may supply their own limit. Tighten existing fields only, preserving protocol choices. */
+    fun capOutputTokens(body: org.json.JSONObject?, vararg fields: String) {
+        if (outputLimit == null || body == null) return
+        val limit = effectiveConfig.knownMaxOutputTokens ?: return
+        fields.forEach { field ->
+            if (body.optLong(field, 0L) > limit) body.put(field, limit)
+        }
     }
 
     val effectiveTools: List<AgentToolDefinition> get() =

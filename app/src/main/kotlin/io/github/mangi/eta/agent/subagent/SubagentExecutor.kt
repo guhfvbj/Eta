@@ -5,6 +5,9 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.device.AgentDeviceProfile
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
 import io.github.mangi.eta.agent.model.format.CitationSource
+import io.github.mangi.eta.agent.mcp.McpRunSnapshot
+import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
+import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.model.provider.AgentModelExecutionException
 import io.github.mangi.eta.agent.model.provider.AgentModelFailure
@@ -63,6 +66,11 @@ internal class SubagentExecutor(
     private val onProgress: (AgentEvent.SubagentProgress) -> Unit,
     private val concurrencyPool: SubagentConcurrencyPool = GLOBAL_CONCURRENCY_POOL,
     private val nanoTime: () -> Long = System::nanoTime,
+    private val mcpSnapshot: McpRunSnapshot = McpRunSnapshot.EMPTY,
+    private val mcpDeferred: Boolean = true,
+    private val toolLoadingMode: String = Prefs.Keys.TOOL_LOADING_MODE_OFF,
+    private val openVikingToolNames: Set<String> = emptySet(),
+    private val mindToolsEnabled: Boolean = memoryContext.enabled || openVikingToolNames.isNotEmpty(),
 ) {
     fun execute(
         parentRound: Int,
@@ -255,6 +263,7 @@ internal class SubagentExecutor(
         )
         val resourceCancelBinding = childController.register(resourceScope::close)
 
+        var runtime = record.runtime
         var permit: AutoCloseable? = null
         return try {
             permit = concurrencyPool.acquire(
@@ -316,6 +325,7 @@ internal class SubagentExecutor(
                 runController = childController,
                 skillContext = skillContext,
                 memoryContext = memoryContext,
+                mindToolsEnabled = mindToolsEnabled,
                 roleplayContext = if (effectiveForked) roleplayContext else null,
                 additionalTools = additionalToolsProvider(),
                 executionContext = executionContext,
@@ -325,6 +335,15 @@ internal class SubagentExecutor(
                 extraSystemContext = extraSystemContext,
                 deviceProfile = deviceProfile,
                 toolFilter = parentToolFilter,
+                mcpProjection = mcpSnapshot,
+                mcpDeferred = mcpDeferred,
+                toolLoadingMode = toolLoadingMode,
+                openVikingToolNames = openVikingToolNames.intersect(AgentOpenVikingToolCatalog.reads),
+                openVikingEnabled = roleplayContext == null && openVikingToolNames.isNotEmpty(),
+                frozenPrefix = runtime.frozenPrefix,
+                initialTokenBaseline = runtime.tokenBaseline,
+                onFrozenPrefix = { runtime = runtime.copy(frozenPrefix = it) },
+                onContextSnapshot = { runtime = runtime.copy(tokenBaseline = it.tokenBaseline) },
                 maxRounds = settings.effectiveMaxSteps,
                 repeatToolBreakerEnabled = true,
                 onEvent = { childEvent ->
@@ -333,14 +352,14 @@ internal class SubagentExecutor(
                 },
             )
 
-            val updatedHistory = record.history +
+            val updatedHistory = response.contextSnapshot?.messages ?: record.history +
                 AgentModelClient.buildUserHistoryMessage(effectiveUserPrompt, emptyList()) +
                 response.transcript
             val stopReason = response.stopReason.ifBlank { SubagentActivitySnapshot.STOP_COMPLETED }
             tracker.markCompleted(response.content, stopReason)
             SubagentSessionStore.settle(
                 context = appContext,
-                record = record.copy(readonly = effectiveReadonly),
+                record = record.copy(readonly = effectiveReadonly, runtime = runtime),
                 parentToolCallId = toolCall.id,
                 description = description,
                 prompt = rawPrompt,
@@ -385,7 +404,8 @@ internal class SubagentExecutor(
                 throwable is AgentRunCancelledException
 
             val partialTranscript = (throwable as? AgentModelExecutionException)?.transcript
-            val updatedHistory = partialTranscript?.let { transcript ->
+            val updatedHistory = (throwable as? AgentModelExecutionException)?.contextSnapshot?.messages
+                ?: partialTranscript?.let { transcript ->
                 val savedPrompt = if (isResume) rawPrompt else "[$description]\n$rawPrompt"
                 record.history +
                     AgentModelClient.buildUserHistoryMessage(savedPrompt, emptyList()) +
@@ -411,7 +431,7 @@ internal class SubagentExecutor(
 
             SubagentSessionStore.settle(
                 context = appContext,
-                record = record.copy(readonly = effectiveReadonly),
+                record = record.copy(readonly = effectiveReadonly, runtime = runtime),
                 parentToolCallId = toolCall.id,
                 description = description,
                 prompt = rawPrompt,

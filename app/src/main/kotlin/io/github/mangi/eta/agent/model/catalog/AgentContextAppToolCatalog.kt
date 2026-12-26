@@ -11,7 +11,8 @@ internal object AgentContextAppToolCatalog {
             .put(
                 AgentToolSchema.function(
                     name = "get_current_context",
-                    description = "获取手机当前时间、时区和最近系统位置；涉及现在、今天、明天或所在位置时调用。",
+                    description = "获取手机当前时间、时区和最近系统位置；涉及现在、今天、明天或所在位置时调用。" +
+                        "中国大陆位置自动附带 GCJ-02 坐标，gcj02（经度,纬度）可直接用于高德地图（AMap）等国内地图工具。",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put("properties", JSONObject())
