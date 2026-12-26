@@ -117,7 +117,7 @@ internal class RemoteAgentTools(
             devices.filter { it.enabled }.forEach { device ->
                 // Never list a revoked or edited target from the run snapshot.
                 try {
-                    endpoint(device)
+                    if (endpoint(device).device != device) return@forEach
                 } catch (failure: RemoteFailure) {
                     if (failure.code == "DEVICE_CHANGED") return@forEach
                     throw failure

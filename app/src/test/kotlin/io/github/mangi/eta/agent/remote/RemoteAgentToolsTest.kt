@@ -121,6 +121,20 @@ class RemoteAgentToolsTest {
         assertEquals(0, connections)
     }
 
+    @Test fun editedDeviceCannotAppearInAnExistingRunOrInheritItsApproval() {
+        val updated = RemoteEndpoint(device.copy(revision = "edited", terminal = false), scope) {
+            error("a stale run must not connect")
+        }
+        val tools = RemoteAgentTools(
+            listOf(device, second), { if (it == device) updated else otherPeer }, "run", controller, vision = false,
+            terminalEnabled = { true }, enabled = { true }, approve = { error("cannot ask for stale approval") },
+        )
+        val list = JSONObject(tools.execute(call(RemoteToolCatalog.LIST, JSONObject())).content).getJSONArray("devices")
+        assertEquals(1, list.length())
+        assertEquals(second.id, list.getJSONObject(0).getString("device_id"))
+        assertEquals("DEVICE_CHANGED", JSONObject(tools.execute(command()).content).getString("code"))
+    }
+
     @Test fun unknownDisabledAndUnapprovedTargetsNeverConnect() {
         val tools = tools { approvals++; false }
         assertEquals("UNKNOWN_DEVICE", JSONObject(tools.execute(command("10.126.126.2")).content).getString("code"))
