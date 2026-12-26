@@ -221,6 +221,19 @@ the upstream lint fixes and the post-release overlay correction.
 
 ## Verification on build hosts
 
+AGP 9.5 enables unit tests for the tested build type (Debug) by default.
+For full Debug and Release coverage on a POSIX host, run
+
+```sh
+./gradlew -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false -Peta.excludePosixTests=false \
+  :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug :app:assembleRelease
+```
+
+Check the XML for both variants, including skipped tests. The wave shader
+test uses Robolectric's API 36 native graphics runtime to compile the packaged
+AGSL with child shaders. The older API 34 test runtime lacks child shader
+support and caused the test to skip before reading the application asset.
+
 Keep upstream's packaging exclusions for codec name rules, Kotlin built-ins
 and coroutine debug probes. The Windows unit-test gate is `-Peta.excludePosixTests=true`. The
 `PosixIntegrationTest` category isolates real POSIX process, permission and
