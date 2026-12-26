@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
@@ -43,6 +44,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun PromptIntegrityScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var report by remember { mutableStateOf<IntegrityReport?>(null) }
     var scanRequest by remember { mutableIntStateOf(0) }
     LaunchedEffect(context, scanRequest) {
@@ -98,8 +100,8 @@ internal fun PromptIntegrityScreen(onBack: () -> Unit) {
                     onClick = {
                         val text = buildString {
                             val snapshot = report ?: return@BasicComponent
-                            appendLine(context.getString(R.string.prompt_integrity_title) + " · " + formatPromptTime(snapshot.checkedAt))
-                            appendLine(snapshot.worst.name + " · " + context.getString(R.string.prompt_integrity_findings, snapshot.findings.size))
+                            appendLine(resources.getString(R.string.prompt_integrity_title) + " · " + formatPromptTime(snapshot.checkedAt))
+                            appendLine(snapshot.worst.name + " · " + resources.getString(R.string.prompt_integrity_findings, snapshot.findings.size))
                             snapshot.findings.forEach { finding ->
                                 appendLine("- [${finding.level.name}] ${finding.code} · ${finding.title}")
                                 appendLine("  ${finding.detail}")

@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
@@ -181,6 +182,7 @@ internal fun rememberPromptSnapshot(fileName: String? = null): PromptSnapshotLoa
 @Composable
 internal fun rememberPromptSnapshotExport(): (EffectiveSnapshot) -> Unit {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<EffectiveSnapshot?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -196,7 +198,7 @@ internal fun rememberPromptSnapshotExport(): (EffectiveSnapshot) -> Unit {
                 }.getOrDefault(false)
             }
             val message = if (exported) R.string.prompt_snapshot_exported else R.string.prompt_snapshot_export_failed
-            toast(context, context.getString(message))
+            toast(context, resources.getString(message))
         }
     }
     return { snapshot ->

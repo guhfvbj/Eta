@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun ToolRecipesScreen(onEdit: (String) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val catalogFlow = remember(context) {
         flow {
@@ -88,8 +90,8 @@ internal fun ToolRecipesScreen(onEdit: (String) -> Unit, onBack: () -> Unit) {
                     recipeToast(
                         context,
                         result.fold(
-                            onSuccess = { context.getString(R.string.recipe_imported, it) },
-                            onFailure = { context.getString(R.string.recipe_import_failed) },
+                            onSuccess = { resources.getString(R.string.recipe_imported, it) },
+                            onFailure = { resources.getString(R.string.recipe_import_failed) },
                         ),
                     )
                 } finally {
@@ -125,7 +127,7 @@ internal fun ToolRecipesScreen(onEdit: (String) -> Unit, onBack: () -> Unit) {
                     runCatching { AgentToolRecipeRepository.get(context).change() }.getOrDefault(false)
                 }
                 if (success) onSuccess()
-                else recipeToast(context, context.getString(R.string.recipe_save_failed))
+                else recipeToast(context, resources.getString(R.string.recipe_save_failed))
             } finally {
                 working = false
             }

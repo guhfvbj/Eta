@@ -3,6 +3,7 @@ package io.github.mangi.eta.ui.screens.remote
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +33,7 @@ import io.github.mangi.eta.agent.device.LocalNetworkPermission
 import io.github.mangi.eta.agent.remote.RemoteDevice
 import io.github.mangi.eta.agent.remote.RemoteDevices
 import io.github.mangi.eta.agent.remote.RemoteFailure
+import io.github.mangi.eta.agent.remote.RemoteInfo
 import io.github.mangi.eta.agent.remote.probe
 import io.github.mangi.eta.ui.app.rememberLocalNetworkPermissionRequest
 import io.github.mangi.eta.ui.components.DialogActions
@@ -53,16 +56,22 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+// Keep the probe result across locale changes. Only the displayed label needs to change.
+private sealed interface DeviceStatus {
+    data class Online(val info: RemoteInfo) : DeviceStatus
+    data class Unavailable(@StringRes val message: Int) : DeviceStatus
+}
+
 @Composable
 internal fun RemoteDevicesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     var devices by remember { mutableStateOf(emptyList<RemoteDevice>()) }
-    var version by remember { mutableStateOf(0) }
+    var version by remember { mutableIntStateOf(0) }
     var networkDenied by remember { mutableStateOf(false) }
     val requestNetwork = rememberLocalNetworkPermissionRequest { version++ }
-    val status = remember { mutableStateMapOf<String, String>() }
+    val status = remember { mutableStateMapOf<String, DeviceStatus>() }
     var editor by remember { mutableStateOf<RemoteDevice?>(null) }
     var removing by remember { mutableStateOf<RemoteDevice?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -103,11 +112,9 @@ internal fun RemoteDevicesScreen(onBack: () -> Unit) {
                         }
                         ensureActive()
                         status[device.id] = result.fold(
-                            onSuccess = { info ->
-                                context.getString(R.string.remote_online, info.model, info.android, info.latencyMs)
-                            },
+                            onSuccess = { DeviceStatus.Online(it) },
                             onFailure = { failure ->
-                                context.getString(when ((failure as? RemoteFailure)?.code) {
+                                DeviceStatus.Unavailable(when ((failure as? RemoteFailure)?.code) {
                                     "KEY_MISSING" -> R.string.remote_missing_key
                                     "HOST_KEY_MISMATCH" -> R.string.remote_pin_error
                                     "AUTH_FAILED" -> R.string.remote_auth_error
@@ -169,7 +176,13 @@ internal fun RemoteDevicesScreen(onBack: () -> Unit) {
             val state = when {
                 !device.enabled -> stringResource(R.string.remote_disabled)
                 networkDenied -> stringResource(R.string.permission_local_network_denied)
-                else -> status[device.id] ?: stringResource(R.string.remote_checking)
+                else -> when (val current = status[device.id]) {
+                    is DeviceStatus.Online -> with(current.info) {
+                        stringResource(R.string.remote_online, model, android, latencyMs)
+                    }
+                    is DeviceStatus.Unavailable -> stringResource(current.message)
+                    null -> stringResource(R.string.remote_checking)
+                }
             }
             SmallTitle("${device.host}:${device.port} · ${device.id}")
             Card(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {

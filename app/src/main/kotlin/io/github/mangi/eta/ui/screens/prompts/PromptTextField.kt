@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,6 +58,7 @@ internal fun PromptTextField(
     onReset: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var expanded by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val latestEdit by rememberUpdatedState(onValueChange)
@@ -73,7 +75,7 @@ internal fun PromptTextField(
                 if (clip == null || clip.itemCount == 0) "" else clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
             }
             if (canEdit && latestValue == previousValue) {
-                if (text.isEmpty()) toast(context, context.getString(R.string.prompt_field_paste_empty))
+                if (text.isEmpty()) toast(context, resources.getString(R.string.prompt_field_paste_empty))
                 else latestEdit(text)
             }
         }

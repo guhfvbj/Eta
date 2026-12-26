@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun ToolRecipeEditScreen(name: String, onBack: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val recordFlow = remember(context, name) {
         flow {
@@ -95,8 +97,8 @@ internal fun ToolRecipeEditScreen(name: String, onBack: () -> Unit) {
                             checkNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(payload.toByteArray()) }
                         }.isSuccess
                     }
-                    recipeToast(context, if (saved) context.getString(R.string.recipe_exported, name)
-                    else context.getString(R.string.recipe_export_failed))
+                    recipeToast(context, if (saved) resources.getString(R.string.recipe_exported, name)
+                    else resources.getString(R.string.recipe_export_failed))
                 } finally {
                     working = false
                 }
@@ -128,7 +130,7 @@ internal fun ToolRecipeEditScreen(name: String, onBack: () -> Unit) {
                                     AgentToolRecipeRepository.get(context).delete(name)
                                 }
                                 if (deleted) onBack()
-                                else recipeToast(context, context.getString(R.string.recipe_delete_failed))
+                                else recipeToast(context, resources.getString(R.string.recipe_delete_failed))
                             } finally {
                                 working = false
                             }
@@ -205,7 +207,7 @@ internal fun ToolRecipeEditScreen(name: String, onBack: () -> Unit) {
                                 }
                                 when (result) {
                                     is AgentToolRecipeRepository.SaveResult.Ok -> {
-                                        recipeToast(context, context.getString(R.string.recipe_saved, result.recipe.name))
+                                        recipeToast(context, resources.getString(R.string.recipe_saved, result.recipe.name))
                                         onBack()
                                     }
                                     is AgentToolRecipeRepository.SaveResult.Failed -> {
@@ -215,7 +217,7 @@ internal fun ToolRecipeEditScreen(name: String, onBack: () -> Unit) {
                                             "RECIPE_NOT_FOUND" -> R.string.recipe_not_found
                                             else -> R.string.recipe_save_failed
                                         }
-                                        recipeToast(context, context.getString(message))
+                                        recipeToast(context, resources.getString(message))
                                     }
                                 }
                             } finally {
@@ -246,7 +248,7 @@ internal fun ToolRecipeEditScreen(name: String, onBack: () -> Unit) {
                                     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, it)
                                     context.startActivity(Intent.createChooser(send, null))
                                 }.isSuccess
-                                if (!shared) recipeToast(context, context.getString(R.string.recipe_export_failed))
+                                if (!shared) recipeToast(context, resources.getString(R.string.recipe_export_failed))
                             } finally {
                                 working = false
                             }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
@@ -101,6 +102,7 @@ private fun PromptEditor(
     initial: PromptEditorInitial,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val profile = initial.profile
     val existing = initial.preset
@@ -171,10 +173,10 @@ private fun PromptEditor(
         if (withContext(Dispatchers.IO) { PromptCustomizationStore.save(next) }) {
             saved = next
             overrides = next.segmentOverrides
-            toast(context, context.getString(R.string.prompt_studio_saved, next.version))
+            toast(context, resources.getString(R.string.prompt_studio_saved, next.version))
             if (exit) onBack()
         } else {
-            toast(context, context.getString(R.string.prompt_studio_save_failed))
+            toast(context, resources.getString(R.string.prompt_studio_save_failed))
         }
     }
 
@@ -185,16 +187,16 @@ private fun PromptEditor(
             overrides = next.segmentOverrides
             enabled = next.enabled
             fullEditor = false
-            toast(context, context.getString(R.string.prompt_preset_reset_done, next.version))
+            toast(context, resources.getString(R.string.prompt_preset_reset_done, next.version))
         } else {
-            toast(context, context.getString(R.string.prompt_studio_save_failed))
+            toast(context, resources.getString(R.string.prompt_studio_save_failed))
         }
     }
 
     fun savePreset(presetName: String, presetDescription: String, saveAs: Boolean = false) {
         val cleanName = presetName.trim()
         if (cleanName.isEmpty()) {
-            toast(context, context.getString(R.string.prompt_preset_editor_need_name))
+            toast(context, resources.getString(R.string.prompt_preset_editor_need_name))
             return
         }
         val preset = (existing ?: PromptPreset.fromCustomization(draft, cleanName)).copy(
@@ -207,10 +209,10 @@ private fun PromptEditor(
         val previousName = existing?.takeUnless { it.builtin }?.name
         runSave {
             if (withContext(Dispatchers.IO) { PromptPresetRepository.upsert(preset, previousName) }) {
-                toast(context, context.getString(R.string.prompt_preset_editor_saved, cleanName))
+                toast(context, resources.getString(R.string.prompt_preset_editor_saved, cleanName))
                 if (saveAs) showSaveAs = false else onBack()
             } else {
-                toast(context, context.getString(R.string.prompt_studio_save_failed))
+                toast(context, resources.getString(R.string.prompt_studio_save_failed))
             }
         }
     }
@@ -229,9 +231,9 @@ private fun PromptEditor(
             PromptCustomizationStore.save(next)
         }
         val message = when {
-            !applied -> context.getString(R.string.prompt_studio_save_failed)
-            presetName.isBlank() -> context.getString(R.string.prompt_preset_applied_unnamed)
-            else -> context.getString(R.string.prompt_preset_applied, presetName)
+            !applied -> resources.getString(R.string.prompt_studio_save_failed)
+            presetName.isBlank() -> resources.getString(R.string.prompt_preset_applied_unnamed)
+            else -> resources.getString(R.string.prompt_preset_applied, presetName)
         }
         toast(context, message)
     }
